@@ -38,7 +38,9 @@ from optics_framework.common.driver_interface import DriverInterface, ScreenChan
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import execution_logger, internal_logger
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action, url_matches
+from optics_framework.common.network_capture import (
+    NetworkCapture, RawResponse, RequestStart, SentBody, network_action, url_matches,
+)
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
 from optics_framework.common.session_liveness import raise_if_session_dead, restarting
@@ -627,6 +629,7 @@ class Playwright(DriverInterface):
             return RawResponse(
                 response.url, request.method, response.status,
                 await response.all_headers(), read, request.redirected_to is not None,
+                sent=request.post_data_buffer,
             )
 
         try:
@@ -1079,10 +1082,12 @@ class Playwright(DriverInterface):
         self._downloads.remove(found)
         return str(target)
 
-    def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
+    def wait_for_response(
+        self, url: str, method: Optional[str], status: Optional[int], timeout_s: float, sent: Optional[SentBody] = None,
+    ) -> dict[str, Any]:
         if self.page is None:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
-        return self.run(self._network.wait(self.page, url, method, status, timeout_s), timeout_s=self._call_budget_s(timeout_s))
+        return self.run(self._network.wait(self.page, url, method, status, timeout_s, sent), timeout_s=self._call_budget_s(timeout_s))
 
     @network_action
     def execute_main_script(self, script: str) -> Any:

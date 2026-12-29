@@ -18,6 +18,11 @@ invalid_waits = pytest.mark.parametrize("url,path,condition,code", [
     ("/api/fail", "$", "$.upper()", Code.E0406),
 ])
 
+invalid_sent_checks = pytest.mark.parametrize("named", [
+    {"sent_path": "$."}, {"sent_condition": "$ > 1"}, {"sent_path": "$", "sent_condition": "$ =="},
+    {"sent_path": "$", "method": "EVENT"},
+])
+
 decoded_sizes = pytest.mark.parametrize("route,expected", [
     ("/api/gzip-json", {"n": 1}),
     ("/api/chunked-json", {"n": 1}),
@@ -90,6 +95,28 @@ def check_decoded_size_controls_response_capture(sdk, route, expected):
     response = sdk.wait_for_response(route)
     assert response["status"] == 200
     assert response.get("reason", response["body"]) == expected
+
+
+def check_a_wait_claims_the_response_to_the_body_it_names(sdk):
+    sdk.execute_script("""
+        const send = body => fetch('/graphql', {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
+        const query = (name, qty) => JSON.stringify({operationName: name, variables: {qty}});
+        send(query('Cart', 'many')).then(() => send(query('Checkout', 1))).then(() => send('not JSON'))
+            .then(() => send(`[${query('Cart', 2)}, ${query('Checkout', 7)}]`));
+        null""")
+
+    def variables(path, condition):
+        return sdk.wait_for_response("/graphql", sent_path=path, sent_condition=condition)["body"]["sent"]
+
+    assert variables("$.operationName", "$ == 'Checkout'") == {"operationName": "Checkout", "variables": {"qty": 1}}
+    assert len(variables("$[*].variables.qty", "int($) > 5")) == 2
+    # The cart's "many" is not a number, so the check does not fit it; the wait goes on, and leaves it for a later one.
+    with pytest.raises(OpticsError) as missed:
+        sdk.wait_for_response("/graphql", sent_path="$.variables.qty", sent_condition="int($) > 5", timeout="0.5")
+    assert missed.value.code == Code.E0401
+    assert "No response to '/graphql' whose request body has '$.variables.qty' with 'int($) > 5' came within 0.5s" in str(missed.value)
+    assert variables("$.operationName", None) == {"operationName": "Cart", "variables": {"qty": "many"}}
+    assert sdk.wait_for_response("/graphql")["body"] == {"sent": "not JSON"}
 
 
 def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):

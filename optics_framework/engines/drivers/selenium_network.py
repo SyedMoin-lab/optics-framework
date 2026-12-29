@@ -15,7 +15,7 @@ import selenium
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
+from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture, RawResponse, RequestStart, SentBody
 
 # network.addDataCollector and network.getData arrived in Selenium 4.44, but until 4.50 its network events carried only
 # their own field (response, initiator, error text), with no request, context or timestamp to match them by.
@@ -110,6 +110,7 @@ class BidiNetworkSource:
         self._network: Any = None
         self._contexts: Any = None
         self._collector: Optional[str] = None
+        self._sent_collector: Optional[str] = None
         self._parents: dict[str, Optional[str]] = {}
         self._closed: set[str] = set()
         # Each request's start; one made before the latest action has a start that no wait can claim.
@@ -140,6 +141,7 @@ class BidiNetworkSource:
             network = driver.network
             created = network.add_data_collector(data_types=["response"], max_encoded_data_size=_KEPT_BODY_BYTES)
             self._network, self._collector = network, created["collector"]
+            self._sent_collector = self._collect_sent_bodies(network)
             for event, handler in (
                 ("before_request_sent", self._request_sent),
                 ("response_completed", self._response_completed),
@@ -159,10 +161,19 @@ class BidiNetworkSource:
             return
         self.unavailable = None
 
+    @staticmethod
+    def _collect_sent_bodies(network: Any) -> Optional[str]:
+        """The collector that keeps what requests send, or None where the browser has none; it still reports responses."""
+        try:
+            return network.add_data_collector(data_types=["request"], max_encoded_data_size=BODY_LIMIT)["collector"]
+        except Exception as e:
+            internal_logger.debug("[Selenium] Request bodies are not captured: %s", e)
+            return None
+
     def detach(self) -> None:
         """Stop capturing and drop every response kept for the session."""
         loop, thread = self._loop, self._thread
-        self._loop = self._thread = self._network = self._contexts = self._collector = None
+        self._loop = self._thread = self._network = self._contexts = self._collector = self._sent_collector = None
         self.unavailable = "The Selenium session has ended"
         if loop is None or thread is None:
             return
@@ -191,13 +202,18 @@ class BidiNetworkSource:
                 internal_logger.debug("[Selenium] Network events before the action were not awaited: %s", e)
         self.capture.action_started()
 
-    def wait(self, scope: str, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
+    def wait(
+        self, scope: str, url: str, method: Optional[str], status: Optional[int], timeout_s: float,
+        sent: Optional[SentBody] = None,
+    ) -> dict[str, Any]:
         """Claim the first matching response in window ``scope`` whose request started after the last action."""
         loop = self._loop
         if self.unavailable is not None or loop is None:
             raise OpticsError(Code.E0105, message=self.unavailable or "No Selenium session has started")
+        if sent is not None and self._sent_collector is None:
+            raise OpticsError(Code.E0105, message="This browser does not report request bodies over WebDriver BiDi, which sent_path needs")
         self._run(self.capture.open_scope, scope)
-        return asyncio.run_coroutine_threadsafe(self.capture.wait(scope, url, method, status, timeout_s), loop).result()
+        return asyncio.run_coroutine_threadsafe(self.capture.wait(scope, url, method, status, timeout_s, sent), loop).result()
 
     def _read_clock(self, driver: Any) -> None:
         """How far the browser's clock is from this machine's, which a remote browser's can be."""
@@ -345,12 +361,13 @@ class BidiNetworkSource:
         async def read_body() -> Optional[bytes]:
             nonlocal read
             read = True
-            return await asyncio.get_running_loop().run_in_executor(None, self._body, request_id)
+            return await self._read_data("response", self._collector, request_id)
 
-        async def describe() -> RawResponse:  # NOSONAR NetworkCapture.request_finished awaits it under its lock
+        async def describe() -> RawResponse:
+            sent = await self._read_data("request", self._sent_collector, request_id) if request.get("bodySize") else None
             return RawResponse(
                 str(response.get("url", "")), str(request.get("method", "")), int(response.get("status", 0)),
-                _headers(response), read_body, redirected,
+                _headers(response), read_body, redirected, sent=sent,
             )
 
         try:
@@ -359,14 +376,18 @@ class BidiNetworkSource:
             if not read and not redirected:
                 self._drop_body(request_id)
 
-    def _body(self, request_id: Any) -> Optional[bytes]:
-        network, collector = self._network, self._collector
-        if network is None:
+    async def _read_data(self, data_type: str, collector: Optional[str], request_id: Any) -> Optional[bytes]:
+        return await asyncio.get_running_loop().run_in_executor(None, self._data, data_type, collector, request_id)
+
+    def _data(self, data_type: str, collector: Optional[str], request_id: Any) -> Optional[bytes]:
+        """The request's or the response's body, which the browser may then free."""
+        network = self._network
+        if network is None or collector is None:
             return None
         try:
-            result = network.get_data(data_type="response", collector=collector, request=request_id, disown=True)
+            result = network.get_data(data_type=data_type, collector=collector, request=request_id, disown=True)
         except Exception as e:  # the browser let the body go, or the session is ending
-            internal_logger.debug("[Selenium] A response body was unavailable: %s", e)
+            internal_logger.debug("[Selenium] A %s body was unavailable: %s", data_type, e)
             return None
         value = (result or {}).get("bytes") or {}
         if value.get("type") == "base64":

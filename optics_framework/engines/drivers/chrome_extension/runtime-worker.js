@@ -28,6 +28,8 @@ const MAX_LOGS_PER_TAB = 500;
 const MAX_NOTICES = 30;
 // The fetch and XHR events an armed tab keeps between two reads of a wait; past it the oldest goes.
 const MAX_NETWORK_EVENTS = 2000;
+// The longest request body kept of a fetch or XHR, for a wait that tells requests to one URL apart by it.
+const MAX_POST_DATA = 100_000;
 const NETWORK_TYPES = new Set(['Fetch', 'XHR']);
 const NETWORK_EVENTS = new Set([
   'Network.requestWillBeSent',
@@ -1952,11 +1954,12 @@ function keepNetworkEvent(tabId, method, params) {
   if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') network.requests.delete(params.requestId);
 }
 
-// Only what the run reads of each event: a request's initiator stack or post data can be large.
+// Only what the run reads of each event: a request's initiator stack can be large, and so can its post data.
 function networkParams(method, params) {
   const { requestId } = params;
   if (method === 'Network.requestWillBeSent') {
-    const request = { method: params.request?.method, url: params.request?.url };
+    const { method: verb, url, postData } = params.request ?? {};
+    const request = { method: verb, url, postData: postData?.length <= MAX_POST_DATA ? postData : undefined };
     return { requestId, timestamp: params.timestamp, type: params.type, request, redirectResponse: responseBrief(params.redirectResponse) };
   }
   if (method === 'Network.responseReceived') return { requestId, response: responseBrief(params.response) };

@@ -1394,6 +1394,10 @@ def test_a_run_goes_offline_changes_its_screen_and_signs_in_with_a_passkey(bridg
     assert signed_in is True
 
 
+def test_a_wait_claims_the_response_to_the_body_it_names(orders_sdk):
+    network_checks.check_a_wait_claims_the_response_to_the_body_it_names(orders_sdk)
+
+
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)

@@ -48,7 +48,7 @@ from optics_framework.common.session_logs import LogRecord, SessionLog, log_reco
 from optics_framework.common.logging_config import execution_logger, internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, NotActed, OpticsError, plain
-from optics_framework.common.network_capture import network_action
+from optics_framework.common.network_capture import SentBody, network_action
 from optics_framework.engines.drivers import mac_front
 from optics_framework.engines.drivers.selenium_network import BidiNetworkSource, has_bidi_network
 
@@ -832,12 +832,14 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to scroll {direction}: {e}")
             raise
 
-    def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
+    def wait_for_response(
+        self, url: str, method: Optional[str], status: Optional[int], timeout_s: float, sent: Optional[SentBody] = None,
+    ) -> dict[str, Any]:
         if not self.capture_responses:
             raise OpticsError(Code.E0105, message="Wait For Response on Selenium needs capture_responses: true in its capabilities.")
         if self.driver is None:
             raise OpticsError(Code.E0102, self.SETUP_NOT_INITIALIZED)
-        return self._network_source.wait(self.driver.current_window_handle, url, method, status, timeout_s)
+        return self._network_source.wait(self.driver.current_window_handle, url, method, status, timeout_s, sent)
 
     def is_element_enabled(self, element) -> bool:
         return element.get_attribute("aria-disabled") != "true" and element.is_enabled()

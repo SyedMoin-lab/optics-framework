@@ -55,6 +55,38 @@ class RawResponse:
     read_body: Callable[[], Awaitable[bytes | None] | bytes | None]
     redirected: bool = False
     body_size: int | None = None
+    # The body the page sent with the request, when the source reports it. It never leaves this module.
+    sent: bytes | str | None = None
+
+
+@dataclass(frozen=True)
+class SentBody:
+    """What the JSON body a page sent must hold for a wait to claim the response to it."""
+
+    path: str
+    condition: str | None
+    parsed: Any
+
+    @classmethod
+    def prepare(cls, path: str, condition: str | None) -> "SentBody":
+        return cls(path, condition, prepare_response_assertion(path, condition))
+
+    def fits(self, body: bytes | str | None) -> bool:
+        """Whether a value at ``path`` meets the condition; one that the condition cannot be applied to does not."""
+        try:
+            matches = self.parsed.find(json.loads(body or ""))
+        except (ValueError, RecursionError):
+            return False
+        return any(self.condition is None or self._meets(self.condition, match.value) for match in matches)
+
+    @staticmethod
+    def _meets(condition: str, value: Any) -> bool:
+        with suppress(OpticsError):
+            return _condition_matches(condition, value)
+        return False
+
+    def __str__(self) -> str:
+        return f" whose request body has '{self.path}'" + (f" with '{self.condition}'" if self.condition else "")
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -62,12 +94,14 @@ class _CapturedResponse:
     start: RequestStart
     result: dict[str, Any]
     size: int
+    sent: bytes | str | None = None
 
-    def fits(self, url: str, method: str | None, status: int | None) -> bool:
+    def fits(self, url: str, method: str | None, status: int | None, sent: SentBody | None = None) -> bool:
         return (
             (method is None or self.result.get("method") == method)
             and (status is None or self.result.get("status") == status)
             and url_matches(url, self.result["url"])
+            and (sent is None or sent.fits(self.sent))
         )
 
     def summary(self) -> str:
@@ -98,10 +132,10 @@ class _Buffer:
         self._bytes = 0
 
     def claim(
-        self, scope: Hashable, boundary: int, url: str, method: str | None, status: int | None
+        self, scope: Hashable, boundary: int, url: str, method: str | None, status: int | None, sent: SentBody | None,
     ) -> dict[str, Any] | None:
         for index, entry in enumerate(self.entries):
-            if entry.start.scope == scope and entry.start.sequence > boundary and entry.fits(url, method, status):
+            if entry.start.scope == scope and entry.start.sequence > boundary and entry.fits(url, method, status, sent):
                 self._bytes -= self.entries.pop(index).size
                 return entry.result
         return None
@@ -304,7 +338,8 @@ class NetworkCapture:
         }
         if reason is not None:
             result["reason"] = reason
-        self._responses.keep(_CapturedResponse(start, result, size))
+        sent = raw.sent if raw.sent and len(raw.sent) <= BODY_LIMIT else None
+        self._responses.keep(_CapturedResponse(start, result, size + len(sent or ""), sent))
 
     def event_received(
         self, scope: Hashable, url: str, event: str, data: str, event_id: str
@@ -330,14 +365,15 @@ class NetworkCapture:
         method: str | None,
         status: int | None,
         timeout_s: float,
+        sent: SentBody | None = None,
     ) -> dict[str, Any]:
         method = self._wanted_method(method)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
-        while (found := self._claim(scope, url, method, status)) is None:
+        while (found := self._claim(scope, url, method, status, sent)) is None:
             remaining = deadline - loop.time()
             if remaining <= 0 or scope not in self._scopes:
-                raise self._timeout(scope, url, method, status, timeout_s)
+                raise self._timeout(scope, url, method, status, timeout_s, sent)
             await asyncio.sleep(min(0.1, remaining))
         return found
 
@@ -362,6 +398,7 @@ class NetworkCapture:
         method: str | None,
         status: int | None,
         timeout_s: float,
+        sent: SentBody | None = None,
         *,
         poll: Callable[[], None] | None = None,
         deadline: float | None = None,
@@ -369,24 +406,24 @@ class NetworkCapture:
         """Claim a matching response synchronously, calling ``poll`` between checks when provided."""
         method = self._wanted_method(method)
         end = time.monotonic() + timeout_s if deadline is None else deadline
-        while (found := self._claim(scope, url, method, status)) is None:
+        while (found := self._claim(scope, url, method, status, sent)) is None:
             if end - time.monotonic() <= 0 or scope not in self._scopes:
-                raise self._timeout(scope, url, method, status, timeout_s)
+                raise self._timeout(scope, url, method, status, timeout_s, sent)
             if poll is not None:
                 poll()
-                if (found := self._claim(scope, url, method, status)) is not None:
+                if (found := self._claim(scope, url, method, status, sent)) is not None:
                     return found
             self._sleep_until(end)
         return found
 
     def _claim(
-        self, scope: Hashable, url: str, method: str | None, status: int | None
+        self, scope: Hashable, url: str, method: str | None, status: int | None, sent: SentBody | None,
     ) -> dict[str, Any] | None:
         with self._sequence_lock:
             boundary = self._boundary
         if method == EVENT:
-            return self._events.claim(scope, boundary, url, None, None)
-        return self._responses.claim(scope, boundary, url, method, status)
+            return self._events.claim(scope, boundary, url, None, None, None)
+        return self._responses.claim(scope, boundary, url, method, status, sent)
 
     def _timeout(
         self,
@@ -395,6 +432,7 @@ class NetworkCapture:
         method: str | None,
         status: int | None,
         timeout_s: float,
+        sent: SentBody | None,
     ) -> OpticsError:
         events = method == EVENT
         if events:
@@ -412,7 +450,7 @@ class NetworkCapture:
         return OpticsError(
             Code.E0401,
             message=mask_secrets(
-                f"No {wanted} to '{_safe_url(url)}' came within {timeout_s:g}s; "
+                f"No {wanted} to '{_safe_url(url)}'{sent or ''} came within {timeout_s:g}s; "
                 f"other {'events' if events else 'responses'}: {seen}. "
                 "Only a request that started after the last action counts. A server-sent event counts "
                 f"from when it arrives and only a wait with method={EVENT} claims it; any other streaming "

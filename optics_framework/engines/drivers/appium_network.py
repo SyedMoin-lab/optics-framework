@@ -14,7 +14,7 @@ from selenium.common.exceptions import WebDriverException
 from urllib3.exceptions import MaxRetryError, TimeoutError as HTTPTimeout
 
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture
+from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture, SentBody
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.cdp_responses import CdpResponses, decode_body, is_number
 
@@ -161,7 +161,7 @@ class AppiumNetwork:
 
     def wait(
         self, driver: WebDriver, url: str, method: str | None,
-        status: int | None, timeout_s: float, deadline: float,
+        status: int | None, timeout_s: float, deadline: float, sent: SentBody | None = None,
     ) -> dict[str, Any]:
         scope = _target(driver)
         if scope != self._active:
@@ -173,8 +173,8 @@ class AppiumNetwork:
 
         if not timeout_s and scope == self._active:
             poll()
-            return self._capture.wait_sync(scope, url, method, status, timeout_s)
-        return self._capture.wait_sync(scope, url, method, status, timeout_s, poll=poll, deadline=deadline)
+            return self._capture.wait_sync(scope, url, method, status, timeout_s, sent)
+        return self._capture.wait_sync(scope, url, method, status, timeout_s, sent, poll=poll, deadline=deadline)
 
     def _drain(self, driver: WebDriver, scope: tuple[str, str, str], deadline: float) -> None:
         try:

@@ -1238,6 +1238,7 @@ class Optics:
     def wait_for_response(
         self, url: str, method: Optional[str] = None, status: Optional[str] = None,
         path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",
+        sent_path: Optional[str] = None, sent_condition: Optional[str] = None,
     ) -> dict[str, Any]:
         """Wait for the response to a request the page started after the last action, check its body and return it."""
 

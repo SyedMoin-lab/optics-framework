@@ -42,6 +42,7 @@ from optics_framework.common.driver_interface import DriverInterface, StepObserv
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import execution_logger, internal_logger, redact_secret_values
+from optics_framework.common.network_capture import SentBody
 from optics_framework.common import test_context, utils
 from optics_framework.common.utils import (
     DEFAULT_APPIUM_URL,
@@ -2217,7 +2218,7 @@ class Appium(DriverInterface):
         return network
 
     def wait_for_response(
-        self, url: str, method: str | None, status: int | None, timeout_s: float,
+        self, url: str, method: str | None, status: int | None, timeout_s: float, sent: SentBody | None = None,
     ) -> dict[str, Any]:
         network = self._require_android_network()
         self._require_driver()
@@ -2225,7 +2226,7 @@ class Appium(DriverInterface):
         deadline = time.monotonic() + (timeout_s or _CAPTURE_RESTORE_S)
         try:
             with self.web_context(deadline=deadline) as driver:
-                return network.wait(driver, url, method, status, timeout_s, deadline)
+                return network.wait(driver, url, method, status, timeout_s, deadline, sent)
         except OpticsError as error:
             if error.code != Code.E0201:
                 raise

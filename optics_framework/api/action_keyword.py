@@ -6,7 +6,7 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.network_capture import EVENT, check_response_body, prepare_response_assertion
+from optics_framework.common.network_capture import EVENT, SentBody, check_response_body, prepare_response_assertion
 from optics_framework.common.logging_config import (
     internal_logger,
     is_secret_value,
@@ -201,6 +201,17 @@ _NO_AOI = (0.0, 0.0, 100.0, 100.0)
 _MAX_BACKGROUND_S = 60
 _ORIENTATIONS = ("portrait", "landscape")
 _NETWORK_STATES = ("offline", "online")
+
+
+def _sent_body(path: Optional[str], condition: Optional[str], method: Optional[str]) -> Optional[SentBody]:
+    """The check of what the page sent, or None when the step names none; one that no response can fit is refused."""
+    if condition is not None and not path:
+        raise OpticsError(Code.E0403, message="sent_condition needs a sent_path: the JSONPath of the value it checks")
+    if path is None:
+        return None
+    if method is not None and method.upper() == EVENT:
+        raise OpticsError(Code.E0403, message=f"A server-sent event answers no request body; leave sent_path out with method={EVENT}")
+    return SentBody.prepare(path, condition)
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -997,6 +1008,7 @@ class ActionKeyword:
     def wait_for_response(
         self, url: str, method: Optional[str] = None, status: Optional[str] = None,
         path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",
+        sent_path: Optional[str] = None, sent_condition: Optional[str] = None,
     ) -> dict[str, Any]:
         """
         Claim the first completed matching fetch or XHR response from the active page.
@@ -1021,6 +1033,10 @@ class ActionKeyword:
         :param path: A JSONPath that the response body must match.
         :param condition: What the first value at ``path`` must meet, such as ``len($) > 0``.
         :param timeout: Seconds to wait.
+        :param sent_path: A JSONPath that the JSON body the page sent must match, for requests that share a URL, such
+            as GraphQL's: ``sent_path=$.operationName,sent_condition=$ == 'Checkout'``. Other responses are left for
+            later waits.
+        :param sent_condition: What a value at ``sent_path`` must meet.
         :return: The response as ``url``, ``method``, ``status``, ``headers`` and ``body``: parsed JSON, or text, or None with the ``reason`` it is not kept.
         """
         if not url or not url.strip():
@@ -1032,8 +1048,9 @@ class ActionKeyword:
         method = (method or "").strip() or None
         if code is not None and method is not None and method.upper() == EVENT:
             raise OpticsError(Code.E0403, message=f"A server-sent event has no status; leave status out with method={EVENT}")
+        sent = _sent_body(sent_path, sent_condition, method)
         response = self.driver.wait_for_response(
-            url, method, code, _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float),
+            url, method, code, _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float), sent,
         )
         if parsed is not None:
             check_response_body(response, path, condition, parsed)

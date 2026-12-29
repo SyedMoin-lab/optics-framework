@@ -9,7 +9,7 @@ from time import monotonic
 from typing import Any
 
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture
+from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture, SentBody
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.cdp_responses import CdpResponses, decode_body, is_number
 from optics_framework.engines.drivers.chrome_bridge.client import BridgeError
@@ -96,13 +96,15 @@ class ChromeNetwork:
         self.tab = tab_id
         self._refusal = None
 
-    def wait(self, tab_id: int, url: str, method: str | None, status: int | None, timeout_s: float) -> dict[str, Any]:
+    def wait(
+        self, tab_id: int, url: str, method: str | None, status: int | None, timeout_s: float, sent: SentBody | None = None,
+    ) -> dict[str, Any]:
         """Claim the first matching response on ``tab_id`` whose request began after the tab was last armed."""
         if tab_id == self.tab and self._refusal is not None:
             raise OpticsError(Code.E0105, message=f"Wait For Response cannot read this tab's requests: {self._refusal}")
         if tab_id != self.tab:
             # No action armed the tab, so no request on it counts: the wait times out at once.
-            return self._capture.wait_sync(tab_id, url, method, status, timeout_s)
+            return self._capture.wait_sync(tab_id, url, method, status, timeout_s, sent)
         # Even a zero-second wait reads the tab's events once, in the time one read may take.
         deadline = monotonic() + (timeout_s or _READ_TIMEOUT_MS / 1000)
 
@@ -111,8 +113,8 @@ class ChromeNetwork:
 
         if not timeout_s:
             poll()
-            return self._capture.wait_sync(tab_id, url, method, status, timeout_s)
-        return self._capture.wait_sync(tab_id, url, method, status, timeout_s, poll=poll, deadline=deadline)
+            return self._capture.wait_sync(tab_id, url, method, status, timeout_s, sent)
+        return self._capture.wait_sync(tab_id, url, method, status, timeout_s, sent, poll=poll, deadline=deadline)
 
     def _take_events(self, tab_id: int, deadline: float) -> Any:
         left_ms = int((deadline - monotonic()) * 1000)

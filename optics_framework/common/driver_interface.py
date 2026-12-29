@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError, PartlyActed, plain
+from optics_framework.common.network_capture import SentBody
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.session_logs import LogRecord
@@ -276,8 +277,13 @@ class DriverInterface(ABC):
         """Make ``change`` (``size`` is the viewport's width and height) and return what puts the screen back."""
         self._unsupported("vary_screen")
 
-    def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
-        """Claim the first completed matching response whose request began after the last action."""
+    def wait_for_response(
+        self, url: str, method: Optional[str], status: Optional[int], timeout_s: float, sent: Optional[SentBody] = None,
+    ) -> dict[str, Any]:
+        """Claim the first completed matching response whose request began after the last action.
+
+        With ``sent``, only the response to a request whose body fits it matches.
+        """
         self._unsupported("wait_for_response")
 
     def mock_response(self, url: str, status: int, body: str, content_type: str) -> None:

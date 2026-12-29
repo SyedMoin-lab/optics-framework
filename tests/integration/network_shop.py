@@ -63,6 +63,13 @@ class _Shop(BaseHTTPRequestHandler):
         else:
             self._send(404, "text/plain", b"")
 
+    def do_POST(self):
+        if self.path != "/graphql":
+            self.send_error(501)
+            return
+        sent = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        self._send_json(200, {"sent": sent if sent == "not JSON" else json.loads(sent)})
+
     def _send_limited(self, route):
         if route == "/api/large":
             self._send(200, "text/plain", b"x" * 1_000_001)

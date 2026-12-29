@@ -19,6 +19,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import execution_logger, internal_logger
 from optics_framework.common.models import invalid_fields
+from optics_framework.common.network_capture import SentBody
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
@@ -694,10 +695,12 @@ class Chrome(DriverInterface):
             return self._network is not None
         return super().supports(capability)
 
-    def wait_for_response(self, url: str, method: str | None, status: int | None, timeout_s: float) -> dict[str, Any]:
+    def wait_for_response(
+        self, url: str, method: str | None, status: int | None, timeout_s: float, sent: SentBody | None = None,
+    ) -> dict[str, Any]:
         if self._network is None:
             raise OpticsError(Code.E0105, message=NEEDS_CAPTURE)
-        return self._network.wait(self._bound_tab(), url, method, status, timeout_s)
+        return self._network.wait(self._bound_tab(), url, method, status, timeout_s, sent)
 
     def get_app_version(self) -> str:
         self.connect()

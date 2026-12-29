@@ -9,8 +9,10 @@ import pytest
 pytest.importorskip("selenium")
 
 import selenium  # noqa: E402
+from selenium.common.exceptions import WebDriverException  # noqa: E402
 
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
+from optics_framework.common.network_capture import SentBody  # noqa: E402
 from optics_framework.engines.drivers import selenium_network  # noqa: E402
 from optics_framework.engines.drivers.selenium import SeleniumDriver  # noqa: E402
 from optics_framework.engines.drivers.selenium_network import (  # noqa: E402
@@ -105,6 +107,28 @@ def test_a_completion_handled_before_its_start_is_still_captured(session):
 
     assert (response["status"], response["body"]) == (200, {"n": 1})
     assert driver.network.read == ["r1"]
+
+
+def test_a_browser_that_keeps_no_request_bodies_still_captures_and_says_so_when_one_is_asked_for(session, monkeypatch):
+    source, driver = session
+
+    def responses_only(data_types, max_encoded_data_size):
+        if data_types != ["response"]:
+            raise WebDriverException("invalid argument: dataTypes")
+        return {"collector": "collector-1"}
+
+    monkeypatch.setattr(driver.network, "add_data_collector", responses_only)
+    source.detach()
+    source.attach(driver)
+    source.capture.action_started()
+    driver.network.handlers["before_request_sent"](_sent("r1", bodySize=9))
+    driver.network.handlers["response_completed"](_completed("r1", bodySize=9))
+
+    sent = SentBody.prepare("$.n", None)
+    with pytest.raises(OpticsError, match="does not report request bodies") as caught:
+        source.wait("window", "/api/orders", None, None, 2, sent)
+    assert caught.value.code == Code.E0105
+    assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
 
 
 def test_an_action_waits_for_the_events_the_browser_sent_before_it(session):

@@ -688,6 +688,10 @@ def test_binary_media_type_ignores_filename_parameter(orders_sdk):
     network_checks.check_binary_media_type_ignores_filename_parameter(orders_sdk)
 
 
+def test_a_wait_claims_the_response_to_the_body_it_names(orders_sdk):
+    network_checks.check_a_wait_claims_the_response_to_the_body_it_names(orders_sdk)
+
+
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)

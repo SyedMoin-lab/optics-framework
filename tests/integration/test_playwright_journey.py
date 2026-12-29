@@ -2439,6 +2439,17 @@ def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
     network_checks.check_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk)
 
 
+def test_a_wait_claims_the_response_to_the_body_it_names(orders_sdk):
+    network_checks.check_a_wait_claims_the_response_to_the_body_it_names(orders_sdk)
+
+
+@network_checks.invalid_sent_checks
+def test_a_sent_body_check_that_cannot_work_is_refused(orders_sdk, named):
+    with pytest.raises(OpticsError) as caught:
+        orders_sdk.wait_for_response("/api/orders", **named)
+    assert caught.value.code == Code.E0403
+
+
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)

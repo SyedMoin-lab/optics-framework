@@ -2439,6 +2439,30 @@ def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
     network_checks.check_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk)
 
 
+@network_checks.extracted_values
+def test_a_wait_returns_the_value_it_extracts(orders_sdk, route, extract, expected):
+    network_checks.check_a_wait_returns_the_value_it_extracts(orders_sdk, route, extract, expected)
+
+
+@network_checks.refused_extracts
+def test_a_wait_fails_on_a_value_it_cannot_extract(orders_sdk, route, extract, reason):
+    network_checks.check_a_wait_fails_on_a_value_it_cannot_extract(orders_sdk, route, extract, reason)
+
+
+def test_a_later_step_uses_the_value_a_wait_extracts(tmp_path, shop):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        "Press Element,Load orders",
+        "Wait For Response,**/api/orders*,path=$.n,condition=$ == 2,extract=$.items[2],store_as=item",
+        "Assert Equality,${item},rice",
+        "Press Element,Load orders",
+        "Wait For Response,**/api/orders*,path=$.items,condition='${item}' in $,extract=$.n,store_as=number",
+        "Evaluate,${next},${number} + 1",
+        "Assert Equality,${next},4",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)

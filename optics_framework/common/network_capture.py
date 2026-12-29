@@ -468,6 +468,14 @@ def _response_value(response: dict[str, Any], path: str, parsed) -> Any:
     )
 
 
+def extract_response_value(response: dict[str, Any], path: str, parsed) -> Any:
+    """The first value at ``path``; null counts as missing, as it does for an ``extract`` of ``Invoke API``."""
+    value = _response_value(response, path, parsed)
+    if value is None:
+        raise OpticsError(Code.E0401, message=mask_secrets(f"JSONPath '{path}' is null in the response body"))
+    return value
+
+
 def _condition_matches(condition: str, value: Any) -> bool:
     try:
         return bool(expression.check_condition(condition, value))

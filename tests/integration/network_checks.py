@@ -3,6 +3,7 @@
 Each check takes an Optics SDK whose page is the shop's network page. A script fires its request
 without waiting for it, so the same script works on either driver.
 """
+import re
 import traceback
 
 import pytest
@@ -16,6 +17,18 @@ invalid_waits = pytest.mark.parametrize("url,path,condition,code", [
     ("/api/fail", "$", "unknown > 0", Code.E0403),
     ("/api/fail", "$", "len()", Code.E0403),
     ("/api/fail", "$", "$.upper()", Code.E0406),
+])
+
+extracted_values = pytest.mark.parametrize("route,extract,expected", [
+    ("/api/orders", "$.items[1]", "milk"),
+    ("/api/orders", "$.items[*]", "tea"),
+    ("/api/orders", "$.items", ["tea", "milk", "rice"]),
+])
+
+refused_extracts = pytest.mark.parametrize("route,extract,reason", [
+    ("/api/orders", "$.total", "JSONPath '$.total' found no match"),
+    ("/api/null", "$", "JSONPath '$' is null"),
+    ("/api/binary", "$", "its body is not kept: binary"),
 ])
 
 decoded_sizes = pytest.mark.parametrize("route,expected", [
@@ -90,6 +103,21 @@ def check_decoded_size_controls_response_capture(sdk, route, expected):
     response = sdk.wait_for_response(route)
     assert response["status"] == 200
     assert response.get("reason", response["body"]) == expected
+
+
+def check_a_wait_returns_the_value_it_extracts(sdk, route, extract, expected):
+    sdk.execute_script(f"fetch('{route}')")
+    with pytest.raises(OpticsError) as invalid:
+        sdk.wait_for_response(route, extract="$.")
+    assert invalid.value.code == Code.E0403
+    assert sdk.wait_for_response(route, extract=extract) == expected
+
+
+def check_a_wait_fails_on_a_value_it_cannot_extract(sdk, route, extract, reason):
+    sdk.execute_script(f"fetch('{route}')")
+    with pytest.raises(OpticsError, match=re.escape(reason)) as caught:
+        sdk.wait_for_response(route, extract=extract)
+    assert caught.value.code == Code.E0401
 
 
 def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):

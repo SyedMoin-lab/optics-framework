@@ -6,7 +6,12 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.network_capture import EVENT, check_response_body, prepare_response_assertion
+from optics_framework.common.network_capture import (
+    EVENT,
+    check_response_body,
+    extract_response_value,
+    prepare_response_assertion,
+)
 from optics_framework.common.logging_config import (
     internal_logger,
     is_secret_value,
@@ -997,7 +1002,8 @@ class ActionKeyword:
     def wait_for_response(
         self, url: str, method: Optional[str] = None, status: Optional[str] = None,
         path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",
-    ) -> dict[str, Any]:
+        extract: Optional[str] = None,
+    ) -> Any:
         """
         Claim the first completed matching fetch or XHR response from the active page.
 
@@ -1021,13 +1027,16 @@ class ActionKeyword:
         :param path: A JSONPath that the response body must match.
         :param condition: What the first value at ``path`` must meet, such as ``len($) > 0``.
         :param timeout: Seconds to wait.
-        :return: The response as ``url``, ``method``, ``status``, ``headers`` and ``body``: parsed JSON, or text, or None with the ``reason`` it is not kept.
+        :param extract: A JSONPath whose first value the wait returns instead of the response, for ``store_as`` to
+            keep for a later step (e.g. ``extract=$.id,store_as=order_id``). It fails when the body has none.
+        :return: The response as ``url``, ``method``, ``status``, ``headers`` and ``body``: parsed JSON, or text, or None with the ``reason`` it is not kept. With ``extract``, that value.
         """
         if not url or not url.strip():
             raise OpticsError(Code.E0403, message="url must contain a non-whitespace character")
         if condition is not None and not path:
             raise OpticsError(Code.E0403, message="condition needs a path: the JSONPath of the value it checks")
         parsed = prepare_response_assertion(path, condition) if path is not None else None
+        wanted = prepare_response_assertion(extract, None) if extract is not None else None
         code = _bounded(status, "status", 100, 599) if status is not None and str(status).strip() else None
         method = (method or "").strip() or None
         if code is not None and method is not None and method.upper() == EVENT:
@@ -1037,7 +1046,7 @@ class ActionKeyword:
         )
         if parsed is not None:
             check_response_body(response, path, condition, parsed)
-        return response
+        return response if wanted is None else extract_response_value(response, extract, wanted)
 
     def press_by_percentage(self, percent_x: str, percent_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:
         """

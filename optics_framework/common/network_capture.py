@@ -27,6 +27,7 @@ _BUFFER_COUNT = 200
 _TEXT_TYPES = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded")
 _CHARSET = re.compile(r'charset="?([\w.:-]+)')
 _SHOWN_CHARS = 200
+_SHOWN_FAILURES = 3
 
 
 def network_action(method):
@@ -73,6 +74,8 @@ class _CapturedResponse:
     def summary(self) -> str:
         if "event" in self.result:
             return f"event {self.result['event']} {_safe_url(self.result['url'])}"
+        if "failure" in self.result:
+            return f"{self.result['method']} {_safe_url(self.result['url'])} ({self.result['failure']})"
         return f"{self.result['method']} {self.result['status']} {_safe_url(self.result['url'])}"
 
 
@@ -221,6 +224,7 @@ class NetworkCapture:
         self._responses = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
         # Events have a buffer of their own, so a busy stream never pushes a response out.
         self._events = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
+        self._failures = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
         self._records_events = False
         self._sequence = self._boundary = 0
         self._sequence_lock = Lock()
@@ -233,11 +237,13 @@ class NetworkCapture:
         self._scopes.discard(scope)
         self._responses.drop_scope(scope)
         self._events.drop_scope(scope)
+        self._failures.drop_scope(scope)
 
     def clear(self) -> None:
         self._scopes.clear()
         self._responses.clear()
         self._events.clear()
+        self._failures.clear()
         self._records_events = False
 
     def record_events(self) -> None:
@@ -275,6 +281,15 @@ class NetworkCapture:
             return
         skip = _body_skip_reason(raw)
         self._finish_capture(start, raw, None if skip else raw.read_body(), skip)  # type: ignore[arg-type]
+
+    def request_failed(self, start: RequestStart, url: str, method: str, failure: str | None) -> None:
+        """Keep the browser's reason for a request that got no whole response.
+
+        A wait that times out names it. None ends early for it: a page can send a failed or cancelled request again.
+        """
+        if start.scope in self._scopes:
+            result = {"url": url, "method": method, "failure": failure or "no reason given"}
+            self._failures.keep(_CapturedResponse(start, result, 0))
 
     async def _capture(self, start: RequestStart, raw: RawResponse) -> None:
         skip = _body_skip_reason(raw)
@@ -405,14 +420,20 @@ class NetworkCapture:
         seen = ", ".join(r.summary() for r in same_page[-10:]) or "none"
         with self._sequence_lock:
             boundary = self._boundary
-        missed_events = not events and any(
-            e.start.scope == scope and e.start.sequence > boundary and e.fits(url, None, None)
-            for e in self._events.entries
-        )
+
+        def since_action(buffer: _Buffer, method: str | None) -> list[_CapturedResponse]:
+            return [
+                e for e in buffer.entries
+                if e.start.scope == scope and e.start.sequence > boundary and e.fits(url, method, None)
+            ]
+
+        missed_events = not events and since_action(self._events, None)
+        failures = [] if events else list(dict.fromkeys(e.summary() for e in since_action(self._failures, method)))
+        failed = f"failed: {', '.join(failures[-_SHOWN_FAILURES:])}; " if failures else ""
         return OpticsError(
             Code.E0401,
             message=mask_secrets(
-                f"No {wanted} to '{_safe_url(url)}' came within {timeout_s:g}s; "
+                f"No {wanted} to '{_safe_url(url)}' came within {timeout_s:g}s; {failed}"
                 f"other {'events' if events else 'responses'}: {seen}. "
                 "Only a request that started after the last action counts. A server-sent event counts "
                 f"from when it arrives and only a wait with method={EVENT} claims it; any other streaming "

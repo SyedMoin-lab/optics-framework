@@ -142,8 +142,8 @@ class BidiNetworkSource:
             self._network, self._collector = network, created["collector"]
             for event, handler in (
                 ("before_request_sent", self._request_sent),
-                ("response_completed", self._response_completed),
-                ("fetch_error", self._request_failed),
+                ("response_completed", self._request_ended),
+                ("fetch_error", self._request_ended),
             ):
                 network.add_event_handler(event, self._handing_to_loop(handler))
             contexts = driver.browsing_context
@@ -309,27 +309,29 @@ class BidiNetworkSource:
         else:
             start = self.capture.request_started(scope)
         if (completed := self._parked.pop(self._key(event), None)) is not None:
-            self._complete(start, completed)
+            self._end(start, completed)
         else:
             self._started[self._key(event)] = start
 
-    def _request_failed(self, event: Any) -> None:
-        self._started.pop(self._key(event), None)
-
-    def _response_completed(self, event: Any) -> None:
+    def _request_ended(self, event: Any) -> None:
         key = self._key(event)
         if key in self._started:
-            self._complete(self._started.pop(key), event)
+            self._end(self._started.pop(key), event)
         elif self._captured_scope(event) is not None:
-            # Selenium hands each event to a thread of its own, so this response's start can come after it.
+            # Selenium hands each event to a thread of its own, so this request's start can come after its end.
             self._parked[key] = event
             if len(self._parked) > _PARKED_LIMIT:
                 self._drop_response(self._parked.pop(next(iter(self._parked))))
         else:
             self._drop_response(event)
 
-    def _complete(self, start: RequestStart, event: Any) -> None:
-        request, response = _field(event, "request") or {}, _field(event, "response") or {}
+    def _end(self, start: RequestStart, event: Any) -> None:
+        request, response = _field(event, "request") or {}, _field(event, "response")
+        if response is None:  # a network.fetchError event
+            self.capture.request_failed(
+                start, str(request.get("url", "")), str(request.get("method", "")), _field(event, "error_text"),
+            )
+            return
         redirected = response.get("status") in _REDIRECT_STATUSES
         # Tasks made in completion order take NetworkCapture's completion lock in that order.
         asyncio.get_running_loop().create_task(self._finish(start, request, response, redirected))

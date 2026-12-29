@@ -33,7 +33,8 @@ def decode_body(data: Any) -> bytes | None:
         return None
 
 
-def _accepted_request_method(params: dict[str, Any], cutoff: float) -> str | None:
+def _accepted_request(params: dict[str, Any], cutoff: float) -> tuple[str, str] | None:
+    """The method and URL of the request ``params`` starts, or None when it is not one to record."""
     stamp = params.get("timestamp")
     request_info = params.get("request")
     req_method = request_info.get("method") if isinstance(request_info, dict) else None
@@ -41,7 +42,7 @@ def _accepted_request_method(params: dict[str, Any], cutoff: float) -> str | Non
         return None
     if not is_number(stamp) or not isfinite(stamp) or stamp <= cutoff:
         return None
-    return req_method
+    return req_method, str(request_info.get("url", ""))
 
 
 def _positive_int(value: Any) -> int:
@@ -52,6 +53,7 @@ def _positive_int(value: Any) -> int:
 class _Pending:
     start: RequestStart
     method: str
+    url: str
     response: dict[str, Any] | None = None
     decoded_bytes: int = 0
 
@@ -96,12 +98,12 @@ class CdpResponses:
         if pending is not None and isinstance(redirect := params.get("redirectResponse"), dict):
             self._store(request_id, pending, redirect, read_body, redirected=True)
         self._pending.pop(request_id, None)
-        req_method = _accepted_request_method(params, self.cutoff)
-        if req_method is None:
+        accepted = _accepted_request(params, self.cutoff)
+        if accepted is None:
             return
         if len(self._pending) >= _MAX_PENDING:
             self._pending.pop(next(iter(self._pending)))
-        self._pending[request_id] = _Pending(self._capture.request_started(scope), req_method)
+        self._pending[request_id] = _Pending(self._capture.request_started(scope), *accepted)
 
     def _update(
         self, request_id: str, pending: _Pending, method: str, params: dict[str, Any], read_body: ReadBody,
@@ -111,8 +113,11 @@ class CdpResponses:
         elif method == "Network.dataReceived":
             pending.decoded_bytes += _positive_int(params.get("dataLength"))
         elif method in ("Network.loadingFinished", "Network.loadingFailed"):
-            if pending.response is not None and _completed_request(pending, method, params):
-                self._store(request_id, pending, pending.response, read_body)
+            if _completed_request(pending, method, params):
+                if pending.response is not None:
+                    self._store(request_id, pending, pending.response, read_body)
+            else:
+                self._capture.request_failed(pending.start, pending.url, pending.method, params.get("errorText"))
             self._pending.pop(request_id, None)
 
     def _store(

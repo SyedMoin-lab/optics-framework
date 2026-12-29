@@ -599,7 +599,7 @@ class Playwright(DriverInterface):
         self._network.open_scope(page)
         page.on("request", lambda request: self._on_request(page, request))
         page.on("requestfinished", self._on_request_finished)
-        page.on("requestfailed", lambda request: self._started.pop(request, None))
+        page.on("requestfailed", self._on_request_failed)
 
     def _on_download(self, download: Download):
         self._downloads.append(download)
@@ -607,6 +607,11 @@ class Playwright(DriverInterface):
     def _on_request(self, page: Page, request: Request):
         if request.resource_type in self._CAPTURED_RESOURCES:
             self._started[request] = self._network.request_started(page)
+
+    def _on_request_failed(self, request: Request):
+        start = self._started.pop(request, None)
+        if start is not None:
+            self._network.request_failed(start, request.url, request.method, request.failure)
 
     async def _on_request_finished(self, request: Request):
         start = self._started.pop(request, None)

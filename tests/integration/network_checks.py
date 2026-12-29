@@ -3,6 +3,7 @@
 Each check takes an Optics SDK whose page is the shop's network page. A script fires its request
 without waiting for it, so the same script works on either driver.
 """
+import re
 import traceback
 
 import pytest
@@ -23,6 +24,15 @@ decoded_sizes = pytest.mark.parametrize("route,expected", [
     ("/api/chunked-json", {"n": 1}),
     ("/api/no-length", "small"),
 ])
+
+# Requests that end with no response, and the reason Chromium gives. Port 1 is one no browser may use, and the
+# shop sends no CORS header, so its other name refuses the page.
+failed_requests = pytest.mark.parametrize("script,url,reason", [
+    ("fetch('http://127.0.0.1:1/api/pay')", "/api/pay", "net::ERR_UNSAFE_PORT"),
+    ("fetch(location.origin.replace('127.0.0.1', 'localhost') + '/api/orders?cross')", "/api/orders", "net::ERR_FAILED"),
+    ("const stop = new AbortController(); setTimeout(() => stop.abort(), 50); fetch('/api/slow', {signal: stop.signal})",
+     "/api/slow", "net::ERR_ABORTED"),
+], ids=["refused", "cross-origin", "cancelled"])
 
 
 def check_root_body_check_distinguishes_json_null_from_an_omitted_body(sdk):
@@ -90,6 +100,27 @@ def check_decoded_size_controls_response_capture(sdk, route, expected):
     response = sdk.wait_for_response(route)
     assert response["status"] == 200
     assert response.get("reason", response["body"]) == expected
+
+
+def check_a_timed_out_wait_says_why_the_request_failed(sdk, script, url, reason):
+    sdk.execute_script(f"{script}.catch(() => 0)")
+    with pytest.raises(OpticsError) as failed:
+        sdk.wait_for_response(url, timeout="2")
+    assert failed.value.code == Code.E0401
+    assert re.search(rf"; failed: GET http://\S+{url} \({reason}\); other responses: ", str(failed.value))
+
+    sdk.execute_script("return 1")
+    with pytest.raises(OpticsError) as later:
+        sdk.wait_for_response(url, timeout="0.2")
+    assert reason not in str(later.value)
+
+
+def check_a_request_sent_again_after_it_failed_is_claimed(sdk):
+    sdk.execute_script(
+        "const stop = new AbortController(); setTimeout(() => stop.abort(), 50); "
+        "fetch('/api/slow', {signal: stop.signal}).catch(() => fetch('/api/slow'))"
+    )
+    assert sdk.wait_for_response("/api/slow", timeout="10")["status"] == 200
 
 
 def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):

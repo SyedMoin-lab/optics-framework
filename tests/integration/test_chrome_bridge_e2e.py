@@ -1394,6 +1394,15 @@ def test_a_run_goes_offline_changes_its_screen_and_signs_in_with_a_passkey(bridg
     assert signed_in is True
 
 
+@network_checks.failed_requests
+def test_a_timed_out_wait_says_why_the_request_failed(orders_sdk, script, url, reason):
+    network_checks.check_a_timed_out_wait_says_why_the_request_failed(orders_sdk, script, url, reason)
+
+
+def test_a_request_sent_again_after_it_failed_is_claimed(orders_sdk):
+    network_checks.check_a_request_sent_again_after_it_failed_is_claimed(orders_sdk)
+
+
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)

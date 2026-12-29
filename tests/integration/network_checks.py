@@ -118,3 +118,29 @@ def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):
     sdk.execute_script("fetch('/api/orders')")
     served = sdk.wait_for_response("/api/orders")
     assert (served["status"], served["body"]["items"]) == (200, ["tea", "milk", "rice"])
+
+
+invalid_time_limits = pytest.mark.parametrize("max_ms,method", [("0", None), ("fast", None), ("100", "EVENT")])
+
+
+def check_a_response_reports_the_time_until_its_headers_came(sdk):
+    # The shop answers /api/slow after 500 ms, and /api/slow-body at once with a body that takes 2 s more.
+    sdk.execute_script("fetch('/api/slow')")
+    assert 450 <= sdk.wait_for_response("/api/slow", max_ms="60000")["elapsed_ms"] < 60_000
+    sdk.execute_script("fetch('/api/slow-body').then(response => response.text())")
+    assert 0 < sdk.wait_for_response("/api/slow-body", timeout="10")["elapsed_ms"] < 1500
+
+
+def check_a_response_slower_than_its_limit_fails_the_step(sdk):
+    sdk.execute_script("fetch('/api/slow?token=private-word')")
+    with pytest.raises(OpticsError, match=r"GET \S+/api/slow answered in [\d.]+ ms, over its max_ms of 100 ms\.") as caught:
+        sdk.wait_for_response("/api/slow", max_ms="100")
+    assert caught.value.code == Code.E0401
+
+
+def check_an_invalid_time_limit_leaves_the_response_available(sdk, max_ms, method):
+    sdk.execute_script("fetch('/api/fail')")
+    with pytest.raises(OpticsError, match="max_ms") as caught:
+        sdk.wait_for_response("/api/fail", method=method, max_ms=max_ms)
+    assert caught.value.code == Code.E0403
+    assert sdk.wait_for_response("/api/fail")["status"] == 500

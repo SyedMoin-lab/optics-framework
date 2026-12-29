@@ -55,6 +55,8 @@ class RawResponse:
     read_body: Callable[[], Awaitable[bytes | None] | bytes | None]
     redirected: bool = False
     body_size: int | None = None
+    # Milliseconds from the request until its response headers arrived, or None where the browser did not say.
+    elapsed_ms: float | None = None
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -301,6 +303,7 @@ class NetworkCapture:
             "status": raw.status,
             "headers": headers,
             "body": body,
+            "elapsed_ms": None if raw.elapsed_ms is None else round(raw.elapsed_ms, 3),
         }
         if reason is not None:
             result["reason"] = reason
@@ -478,6 +481,17 @@ def _condition_matches(condition: str, value: Any) -> bool:
         code,
         message=mask_secrets(f"Could not evaluate response condition '{condition}'"),
     )
+
+
+def check_response_time(response: dict[str, Any], max_ms: int) -> None:
+    request, elapsed_ms = f"{response['method']} {_safe_url(response['url'])}", response["elapsed_ms"]
+    if elapsed_ms is None:
+        message = f"The browser did not report how long {request} took, so max_ms cannot be checked."
+    elif elapsed_ms > max_ms:
+        message = f"{request} answered in {elapsed_ms} ms, over its max_ms of {max_ms} ms."
+    else:
+        return
+    raise OpticsError(Code.E0401, message=mask_secrets(message))
 
 
 def check_response_body(

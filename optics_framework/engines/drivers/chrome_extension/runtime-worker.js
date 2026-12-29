@@ -1959,7 +1959,9 @@ function networkParams(method, params) {
     const request = { method: params.request?.method, url: params.request?.url };
     return { requestId, timestamp: params.timestamp, type: params.type, request, redirectResponse: responseBrief(params.redirectResponse) };
   }
-  if (method === 'Network.responseReceived') return { requestId, response: responseBrief(params.response) };
+  if (method === 'Network.responseReceived') {
+    return { requestId, timestamp: params.timestamp, response: responseBrief(params.response) };
+  }
   if (method === 'Network.dataReceived') return { requestId, dataLength: params.dataLength };
   return { requestId, errorText: params.errorText, canceled: params.canceled };
 }

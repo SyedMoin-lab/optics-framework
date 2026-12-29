@@ -52,7 +52,9 @@ def _positive_int(value: Any) -> int:
 class _Pending:
     start: RequestStart
     method: str
+    sent: float
     response: dict[str, Any] | None = None
+    answered: Any = None
     decoded_bytes: int = 0
 
     @property
@@ -60,6 +62,10 @@ class _Pending:
         return self.method == "HEAD" or (
             self.response is not None and self.response.get("status") in (204, 205, 304)
         )
+
+    @property
+    def elapsed_ms(self) -> float | None:
+        return (self.answered - self.sent) * 1000 if is_number(self.answered) else None
 
 
 def _completed_request(pending: _Pending, method: str, params: dict[str, Any]) -> bool:
@@ -94,6 +100,7 @@ class CdpResponses:
         self, scope: Hashable, request_id: str, params: dict[str, Any], pending: _Pending | None, read_body: ReadBody,
     ) -> None:
         if pending is not None and isinstance(redirect := params.get("redirectResponse"), dict):
+            pending.answered = params.get("timestamp")
             self._store(request_id, pending, redirect, read_body, redirected=True)
         self._pending.pop(request_id, None)
         req_method = _accepted_request_method(params, self.cutoff)
@@ -101,13 +108,13 @@ class CdpResponses:
             return
         if len(self._pending) >= _MAX_PENDING:
             self._pending.pop(next(iter(self._pending)))
-        self._pending[request_id] = _Pending(self._capture.request_started(scope), req_method)
+        self._pending[request_id] = _Pending(self._capture.request_started(scope), req_method, params["timestamp"])
 
     def _update(
         self, request_id: str, pending: _Pending, method: str, params: dict[str, Any], read_body: ReadBody,
     ) -> None:
         if method == "Network.responseReceived" and isinstance(response := params.get("response"), dict):
-            pending.response = response
+            pending.response, pending.answered = response, params.get("timestamp")
         elif method == "Network.dataReceived":
             pending.decoded_bytes += _positive_int(params.get("dataLength"))
         elif method in ("Network.loadingFinished", "Network.loadingFailed"):
@@ -127,6 +134,6 @@ class CdpResponses:
         body_size = 0 if pending.empty_body else pending.decoded_bytes or None
         raw = RawResponse(
             url, pending.method, int(status), headers,
-            lambda: read_body(request_id), redirected, body_size,
+            lambda: read_body(request_id), redirected, body_size, pending.elapsed_ms,
         )
         self._capture.record_response(pending.start, raw)

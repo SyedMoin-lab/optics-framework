@@ -1397,3 +1397,11 @@ def test_a_run_goes_offline_changes_its_screen_and_signs_in_with_a_passkey(bridg
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
+
+
+def test_sdk_a_response_reports_the_time_until_its_headers_came(orders_sdk):
+    network_checks.check_a_response_reports_the_time_until_its_headers_came(orders_sdk)
+
+
+def test_sdk_a_response_slower_than_its_limit_fails_the_step(orders_sdk):
+    network_checks.check_a_response_slower_than_its_limit_fails_the_step(orders_sdk)

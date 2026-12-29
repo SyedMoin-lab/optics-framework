@@ -260,7 +260,7 @@ def test_response_body_policies_redirect_204_oversized_evicted_and_noise(monkeyp
             "redirectResponse": {"url": "http://127.0.0.1/api/start", "status": 302, "headers": {}},
         }),
         ("Network.responseReceived", {
-            "requestId": "redir",
+            "requestId": "redir", "timestamp": 101.25,
             "response": {"url": "http://127.0.0.1/api/final", "status": 200, "headers": {"Content-Type": "application/json"}},
         }),
         ("Network.loadingFinished", {"requestId": "redir"}),
@@ -287,17 +287,19 @@ def test_response_body_policies_redirect_204_oversized_evicted_and_noise(monkeyp
         ),
         # Evicted body (missing in fake.bodies -> WebDriverException) yields unavailable.
         *_fetch_events("evicted-1", "http://127.0.0.1/api/evicted", status=200, stamp=101.5),
+        # A response event without a timestamp leaves its time unknown.
+        *_fetch_events("untimed-1", "http://127.0.0.1/api/untimed", status=204, stamp=101.6),
     )
     # Include malformed and other-webview records in the same batch.
     fake.perf_batches[0].insert(0, {"message": "not-json"})
     fake.perf_batches[0].append(_cdp_record("other-tab", "Network.requestWillBeSent", {"requestId": "x"}))
 
     first = optics.wait_for_response("/api/start", method="POST", status="302", timeout="1")
-    assert (first["body"], first["reason"]) == (None, "redirect")
-    final = optics.wait_for_response("/api/final", method="GET", status="200", timeout="1")
-    assert final["body"] == {"ok": True}
+    assert (first["body"], first["reason"], first["elapsed_ms"]) == (None, "redirect", 100.0)
+    final = optics.wait_for_response("/api/final", method="GET", status="200", timeout="1", max_ms="50")
+    assert (final["body"], final["elapsed_ms"]) == ({"ok": True}, 50.0)
     empty = optics.wait_for_response("/api/empty", status="204", timeout="1")
-    assert (empty["body"], empty["reason"]) == (None, "empty")
+    assert (empty["body"], empty["reason"], empty["elapsed_ms"]) == (None, "empty", None)
     huge = optics.wait_for_response("/api/huge", status="200", timeout="1")
     assert (huge["body"], huge["reason"]) == (None, "too large")
     zero = optics.wait_for_response("/api/zero", status="200", timeout="1")
@@ -306,6 +308,9 @@ def test_response_body_policies_redirect_204_oversized_evicted_and_noise(monkeyp
     assert (cl_huge["body"], cl_huge["reason"]) == (None, "too large")
     evicted = optics.wait_for_response("/api/evicted", status="200", timeout="1")
     assert (evicted["body"], evicted["reason"]) == (None, "unavailable")
+    with pytest.raises(OpticsError, match="did not report how long POST http://127.0.0.1/api/untimed took") as untimed:
+        optics.wait_for_response("/api/untimed", timeout="1", max_ms="60000")
+    assert untimed.value.code == Code.E0401
 
     fetched_ids = [params["requestId"] for cmd, params in fake.cdp_calls if cmd == "Network.getResponseBody"]
     assert "huge-1" not in fetched_ids

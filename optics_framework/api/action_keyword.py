@@ -6,7 +6,9 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.network_capture import EVENT, check_response_body, prepare_response_assertion
+from optics_framework.common.network_capture import (
+    EVENT, check_response_body, check_response_time, prepare_response_assertion,
+)
 from optics_framework.common.logging_config import (
     internal_logger,
     is_secret_value,
@@ -212,6 +214,15 @@ def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], 
     if number is None or not low <= number <= high:
         raise OpticsError(Code.E0403, message=f"'{name}' must be a number from {low} to {high}, got '{str(value)[:20]}'")
     return number
+
+
+def _response_limit(max_ms: Any, method: Optional[str]) -> Optional[int]:
+    """The milliseconds a response may take, or None for no limit; E0403 for an event, which answers no request."""
+    if max_ms is None or not str(max_ms).strip():
+        return None
+    if method is not None and method.upper() == EVENT:
+        raise OpticsError(Code.E0403, message=f"A server-sent event has no response time; leave max_ms out with method={EVENT}")
+    return _bounded(max_ms, "max_ms", 1, _MAX_WAIT_S * 1000)
 
 
 def _choice(value: Any, name: str, allowed: tuple[str, ...]) -> str:
@@ -997,6 +1008,7 @@ class ActionKeyword:
     def wait_for_response(
         self, url: str, method: Optional[str] = None, status: Optional[str] = None,
         path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",
+        max_ms: Optional[str] = None,
     ) -> dict[str, Any]:
         """
         Claim the first completed matching fetch or XHR response from the active page.
@@ -1021,7 +1033,10 @@ class ActionKeyword:
         :param path: A JSONPath that the response body must match.
         :param condition: What the first value at ``path`` must meet, such as ``len($) > 0``.
         :param timeout: Seconds to wait.
-        :return: The response as ``url``, ``method``, ``status``, ``headers`` and ``body``: parsed JSON, or text, or None with the ``reason`` it is not kept.
+        :param max_ms: The most milliseconds the response may take; the step fails on a slower one. An event has none.
+        :return: The response as ``url``, ``method``, ``status``, ``headers``, ``body``: parsed JSON, or text, or None with
+            the ``reason`` it is not kept, and ``elapsed_ms``, which runs from the request until its response headers
+            arrived, or None where the browser does not report it.
         """
         if not url or not url.strip():
             raise OpticsError(Code.E0403, message="url must contain a non-whitespace character")
@@ -1032,9 +1047,12 @@ class ActionKeyword:
         method = (method or "").strip() or None
         if code is not None and method is not None and method.upper() == EVENT:
             raise OpticsError(Code.E0403, message=f"A server-sent event has no status; leave status out with method={EVENT}")
+        limit = _response_limit(max_ms, method)
         response = self.driver.wait_for_response(
             url, method, code, _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float),
         )
+        if limit is not None:
+            check_response_time(response, limit)
         if parsed is not None:
             check_response_body(response, path, condition, parsed)
         return response

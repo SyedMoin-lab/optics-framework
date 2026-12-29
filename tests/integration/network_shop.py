@@ -50,7 +50,7 @@ class _Shop(BaseHTTPRequestHandler):
             self._send_json(200, {"query": urlsplit(self.path).query})
         elif route in (
             "/api/large", "/api/no-length", "/api/compressed", "/api/stream",
-            "/api/gzip-json", "/api/br-json", "/api/chunked-json", "/api/binary",
+            "/api/gzip-json", "/api/br-json", "/api/chunked-json", "/api/binary", "/api/slow-body",
         ):
             self._send_limited(route)
         elif route == "/api/null":
@@ -86,6 +86,11 @@ class _Shop(BaseHTTPRequestHandler):
             self.wfile.write(b'7\r\n{"n":1}\r\n0\r\n\r\n')
         elif route == "/api/binary":
             self._send(200, 'application/octet-stream; name="dump.json"', b"null")
+        elif route == "/api/slow-body":
+            self._send(200, "application/json", b" " * 10_000, length=False)
+            self.wfile.flush()
+            threading.Event().wait(2)
+            self.wfile.write(b"[]")
         elif route == "/api/stream":
             self._send(200, "text/event-stream", b"data: ready\n\n", length=False)
             self.server.release.wait(10)

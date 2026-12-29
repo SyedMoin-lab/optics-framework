@@ -627,6 +627,8 @@ class Playwright(DriverInterface):
             return RawResponse(
                 response.url, request.method, response.status,
                 await response.all_headers(), read, request.redirected_to is not None,
+                # Playwright gives -1 where the browser reported no time, as for a mocked response on Firefox.
+                elapsed_ms=answered if (answered := request.timing["responseStart"]) >= 0 else None,
             )
 
         try:

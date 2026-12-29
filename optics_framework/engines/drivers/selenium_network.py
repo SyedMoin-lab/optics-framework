@@ -93,6 +93,13 @@ def _headers(response: dict) -> dict[str, str]:
     return headers
 
 
+def _elapsed_ms(request: dict) -> Optional[float]:
+    """Until the response headers arrived, from the timings of a completed request; a browser leaves a time it lacks at 0."""
+    timings = request.get("timings") or {}
+    answered = timings.get("responseStart") or 0
+    return answered - (timings.get("requestTime") or 0) if answered > 0 else None
+
+
 class BidiNetworkSource:
     """Reports a Selenium session's fetch and XHR responses to a NetworkCapture over WebDriver BiDi.
 
@@ -350,7 +357,7 @@ class BidiNetworkSource:
         async def describe() -> RawResponse:  # NOSONAR NetworkCapture.request_finished awaits it under its lock
             return RawResponse(
                 str(response.get("url", "")), str(request.get("method", "")), int(response.get("status", 0)),
-                _headers(response), read_body, redirected,
+                _headers(response), read_body, redirected, elapsed_ms=_elapsed_ms(request),
             )
 
         try:

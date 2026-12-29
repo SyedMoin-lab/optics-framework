@@ -972,7 +972,7 @@ class ActionKeyword:
         Answer the alert, confirm and prompt dialogs that come next. Until this keyword runs, dialogs are dismissed.
 
         :param answer: ``accept`` or ``dismiss``.
-        :param text: The text a prompt dialog gets when it is accepted.
+        :param text: The text a prompt dialog gets when it is accepted; the default it shows when left out.
         """
         choice = answer.strip().lower()
         if choice not in ("accept", "dismiss"):

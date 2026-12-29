@@ -646,8 +646,10 @@ class Playwright(DriverInterface):
         accept = accept or dialog.type == "beforeunload"
         self._dialog_message = dialog.message
         internal_logger.info("[Playwright] %s %s dialog: %s", "Accepting" if accept else "Dismissing", dialog.type, dialog.message)
+        # Accepted without a text, Chromium and WebKit answer a prompt with an empty one, not with its default.
+        answer = dialog.default_value if text is None else text
         try:
-            await (dialog.accept(text) if accept else dialog.dismiss())
+            await (dialog.accept(answer) if accept else dialog.dismiss())
         except PlaywrightError as e:
             internal_logger.debug("[Playwright] The dialog closed before it was answered: %s", e)
 

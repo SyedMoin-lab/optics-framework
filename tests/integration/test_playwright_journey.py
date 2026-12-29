@@ -1672,6 +1672,8 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
         "Assert Presence,Deleted",
         "Get Dialog Message,store_as=message",
         "Assert Equality,${message},Delete the draft?",
+        "Press Element,Copy",
+        "Assert Presence,Named Draft 2",
         "Handle Dialogs,accept,@:Zebra9Only",
         "Press Element,Ask",
         "Assert Presence,Got Zebra9Only",

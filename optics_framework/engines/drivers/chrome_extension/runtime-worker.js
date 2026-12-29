@@ -26,9 +26,10 @@ const REPLY_MARGIN_MAX_MS = 1000;
 const ACTION_LOAD_CAP_MS = 10000;
 const MAX_LOGS_PER_TAB = 500;
 const MAX_NOTICES = 30;
-// The fetch and XHR events an armed tab keeps between two reads of a wait; past it the oldest goes.
+// The fetch, XHR and beacon events an armed tab keeps between two reads of a wait; past it the oldest goes.
 const MAX_NETWORK_EVENTS = 2000;
-const NETWORK_TYPES = new Set(['Fetch', 'XHR']);
+const BEACON_TYPE = 'Ping';
+const NETWORK_TYPES = new Set(['Fetch', 'XHR', BEACON_TYPE]);
 const NETWORK_EVENTS = new Set([
   'Network.requestWillBeSent',
   'Network.responseReceived',
@@ -1952,11 +1953,13 @@ function keepNetworkEvent(tabId, method, params) {
   if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') network.requests.delete(params.requestId);
 }
 
-// Only what the run reads of each event: a request's initiator stack or post data can be large.
+// Only what the run reads of each event: a request's initiator stack or post data can be large. A browser lets a page
+// have at most 64 KiB of beacons on their way.
 function networkParams(method, params) {
   const { requestId } = params;
   if (method === 'Network.requestWillBeSent') {
     const request = { method: params.request?.method, url: params.request?.url };
+    if (params.type === BEACON_TYPE) request.postData = params.request?.postData;
     return { requestId, timestamp: params.timestamp, type: params.type, request, redirectResponse: responseBrief(params.redirectResponse) };
   }
   if (method === 'Network.responseReceived') return { requestId, response: responseBrief(params.response) };

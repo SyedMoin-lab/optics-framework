@@ -92,6 +92,39 @@ def check_decoded_size_controls_response_capture(sdk, route, expected):
     assert response.get("reason", response["body"]) == expected
 
 
+def check_beacons_are_claimed_one_at_a_time_by_what_the_page_sent(sdk):
+    origin = sdk.execute_script("return location.origin")
+    # The last one goes to a port no browser may use, as when a test network blocks the analytics host.
+    sdk.execute_script("""
+        const track = (what, to = '/api/track') => navigator.sendBeacon(to, what);
+        track(JSON.stringify({event: 'view', sku: 'tea'})); track(JSON.stringify({event: 'add_to_cart', qty: 2}));
+        track(new URLSearchParams({event: 'search'})); track('{"event": "blocked"}', 'http://127.0.0.1:1/api/track'); null""")
+    first = sdk.wait_for_response("/api/track", method="beacon", path="$.event", condition="$ == 'view'")
+    assert first == {"url": f"{origin}/api/track", "data": {"event": "view", "sku": "tea"}}
+    assert sdk.wait_for_response("**/api/track", method="BEACON", path="$.qty", condition="$ == 2")["data"]["event"] == "add_to_cart"
+    assert sdk.wait_for_response("/api/track", method="BEACON")["data"] == "event=search"
+    blocked = sdk.wait_for_response("/api/track", method="BEACON")
+    assert (blocked["url"], blocked["data"]) == ("http://127.0.0.1:1/api/track", {"event": "blocked"})
+
+    sdk.execute_script("navigator.sendBeacon('/api/track', 'early'); null")
+    sdk.execute_script("return 1")
+    with pytest.raises(OpticsError, match="No beacon to '/api/track' came within 0.5s") as stale:
+        sdk.wait_for_response("/api/track", method="BEACON", timeout="0.5")
+    assert stale.value.code == Code.E0401
+
+
+def check_only_a_wait_for_a_beacon_claims_one(sdk):
+    sdk.execute_script("navigator.sendBeacon('/api/orders?seen', 'x'); fetch('/api/orders').then(r => r.text()); null")
+    assert sdk.wait_for_response("/api/orders")["status"] == 200
+    with pytest.raises(OpticsError, match="add method=BEACON") as plain:
+        sdk.wait_for_response("/api/orders", method="POST", timeout="0.5")
+    assert plain.value.code == Code.E0401
+    with pytest.raises(OpticsError, match="has a status") as refused:
+        sdk.wait_for_response("/api/orders", method="BEACON", status="200")
+    assert refused.value.code == Code.E0403
+    assert sdk.wait_for_response("/api/orders", method="BEACON")["data"] == "x"
+
+
 def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):
     sdk.mock_response("**/api/*", "200", "late")
     sdk.mock_response("/api/orders", "503", '{"error": "down"}')

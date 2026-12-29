@@ -151,6 +151,8 @@ class Playwright(DriverInterface):
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
     _CAPTURED_RESOURCES = ("fetch", "xhr")
+    # Chromium calls a beacon a ping.
+    _BEACON_RESOURCES = ("beacon", "ping")
     _STREAM_BINDING = "__opticsStreamEvent"
     # Runs before the page's own scripts in every frame. An EventSource reports each message, open and
     # error event, and each other named event the page listens for; other named events with no page
@@ -607,6 +609,8 @@ class Playwright(DriverInterface):
     def _on_request(self, page: Page, request: Request):
         if request.resource_type in self._CAPTURED_RESOURCES:
             self._started[request] = self._network.request_started(page)
+        elif request.resource_type in self._BEACON_RESOURCES:
+            self._network.beacon_sent(self._network.request_started(page), request.url, request.post_data_buffer)
 
     async def _on_request_finished(self, request: Request):
         start = self._started.pop(request, None)

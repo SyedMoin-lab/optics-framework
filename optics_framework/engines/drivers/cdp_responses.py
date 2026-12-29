@@ -13,6 +13,7 @@ from typing import Any
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
 
 CAPTURE_TYPES = frozenset({"Fetch", "XHR"})
+_BEACON = "Ping"
 _MAX_PENDING = 200
 
 ReadBody = Callable[[str], bytes | None]
@@ -34,10 +35,11 @@ def decode_body(data: Any) -> bytes | None:
 
 
 def _accepted_request_method(params: dict[str, Any], cutoff: float) -> str | None:
+    """The method of a fetch, XHR or beacon that began after ``cutoff``; None for any other request."""
     stamp = params.get("timestamp")
     request_info = params.get("request")
     req_method = request_info.get("method") if isinstance(request_info, dict) else None
-    if params.get("type") not in CAPTURE_TYPES or not isinstance(req_method, str):
+    if params.get("type") not in (*CAPTURE_TYPES, _BEACON) or not isinstance(req_method, str):
         return None
     if not is_number(stamp) or not isfinite(stamp) or stamp <= cutoff:
         return None
@@ -98,6 +100,11 @@ class CdpResponses:
         self._pending.pop(request_id, None)
         req_method = _accepted_request_method(params, self.cutoff)
         if req_method is None:
+            return
+        if params["type"] == _BEACON:
+            sent = params["request"].get("postData")
+            payload = sent.encode("utf-8", errors="replace") if isinstance(sent, str) else None
+            self._capture.beacon_sent(self._capture.request_started(scope), str(params["request"].get("url", "")), payload)
             return
         if len(self._pending) >= _MAX_PENDING:
             self._pending.pop(next(iter(self._pending)))

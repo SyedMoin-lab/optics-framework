@@ -314,6 +314,22 @@ def test_response_body_policies_redirect_204_oversized_evicted_and_noise(monkeyp
     assert "empty-204" not in fetched_ids
 
 
+def test_a_beacon_sent_after_the_tap_is_claimed_by_what_it_sent(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    optics.press_by_coordinates("50", "50")
+    fake.push_events(*(
+        ("Network.requestWillBeSent", {
+            "requestId": sent, "type": "Ping", "timestamp": stamp,
+            "request": {"method": "POST", "url": "http://127.0.0.1/api/track", "postData": json.dumps({"event": sent})},
+        })
+        for sent, stamp in (("before the tap", 99.0), ("add_to_cart", 101.0))
+    ))
+
+    beacon = optics.wait_for_response("/api/track", method="BEACON", timeout="1")
+    assert beacon == {"url": "http://127.0.0.1/api/track", "data": {"event": "add_to_cart"}}
+
+
 def test_timeout_during_body_read_raises_e0401_and_preserves_backlog(monkeypatch, tmp_path):
     fake = FakeChromeDriver()
     optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})

@@ -2439,6 +2439,32 @@ def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
     network_checks.check_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk)
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_journey_checks_the_analytics_event_a_step_sends(tmp_path, shop, engine):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", "() => { navigator.sendBeacon('/api/track', JSON.stringify({event: 'add_to_cart', qty: 2})); }"),
+        "Wait For Response,/api/track,method=BEACON,path=$.event,condition=$ == 'add_to_cart',store_as=sent",
+        """Evaluate,${kept},'"qty": 2' in '${sent}'""",
+        "Assert Equality,${kept},True",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_beacon_whose_content_chromium_does_not_report_is_still_claimed(orders_sdk):
+    orders_sdk.execute_script("navigator.sendBeacon('/api/track', new Blob(['{}'], {type: 'application/json'})); null")
+    beacon = orders_sdk.wait_for_response("/api/track", method="BEACON")
+    assert (beacon["data"], beacon["reason"]) == (None, "unavailable")
+
+
+def test_beacons_are_claimed_one_at_a_time_by_what_the_page_sent(orders_sdk):
+    network_checks.check_beacons_are_claimed_one_at_a_time_by_what_the_page_sent(orders_sdk)
+
+
+def test_only_a_wait_for_a_beacon_claims_one(orders_sdk):
+    network_checks.check_only_a_wait_for_a_beacon_claims_one(orders_sdk)
+
+
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)

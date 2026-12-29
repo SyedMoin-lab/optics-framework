@@ -21,6 +21,10 @@ from optics_framework.common.logging_config import mask_secret_values, mask_secr
 BODY_LIMIT = 1_000_000
 # The method a wait names to claim a server-sent event instead of a fetch or XHR response.
 EVENT = "EVENT"
+# The method a wait names to claim a beacon: what the page sent with navigator.sendBeacon, whose response it never sees.
+BEACON = "BEACON"
+# What a wait claims only by naming it, by the method that does.
+_NAMED = {EVENT: "server-sent event", BEACON: "beacon"}
 _TOO_LARGE = "too large"
 _BUFFER_BYTES = 20_000_000
 _BUFFER_COUNT = 200
@@ -73,6 +77,8 @@ class _CapturedResponse:
     def summary(self) -> str:
         if "event" in self.result:
             return f"event {self.result['event']} {_safe_url(self.result['url'])}"
+        if "data" in self.result:
+            return f"beacon {_safe_url(self.result['url'])}"
         return f"{self.result['method']} {self.result['status']} {_safe_url(self.result['url'])}"
 
 
@@ -219,8 +225,8 @@ class NetworkCapture:
     def __init__(self) -> None:
         self._scopes: set[Hashable] = set()
         self._responses = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
-        # Events have a buffer of their own, so a busy stream never pushes a response out.
-        self._events = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
+        # Events and beacons have buffers of their own, so a busy stream never pushes a response out.
+        self._named = {method: _Buffer(_BUFFER_COUNT, _BUFFER_BYTES) for method in _NAMED}
         self._records_events = False
         self._sequence = self._boundary = 0
         self._sequence_lock = Lock()
@@ -231,13 +237,13 @@ class NetworkCapture:
 
     def close_scope(self, scope: Hashable) -> None:
         self._scopes.discard(scope)
-        self._responses.drop_scope(scope)
-        self._events.drop_scope(scope)
+        for buffer in (self._responses, *self._named.values()):
+            buffer.drop_scope(scope)
 
     def clear(self) -> None:
         self._scopes.clear()
-        self._responses.clear()
-        self._events.clear()
+        for buffer in (self._responses, *self._named.values()):
+            buffer.clear()
         self._records_events = False
 
     def record_events(self) -> None:
@@ -318,10 +324,23 @@ class NetworkCapture:
         result: dict[str, Any] = {"url": url, "event": event, "data": None, "id": event_id}
         if len(raw) > BODY_LIMIT:
             result["reason"] = _TOO_LARGE
-            self._events.keep(_CapturedResponse(start, result, 0))
+            self._named[EVENT].keep(_CapturedResponse(start, result, 0))
             return
         result["data"] = _decode(raw, "application/json")
-        self._events.keep(_CapturedResponse(start, result, len(raw)))
+        self._named[EVENT].keep(_CapturedResponse(start, result, len(raw)))
+
+    def beacon_sent(self, start: RequestStart, url: str, payload: bytes | None) -> None:
+        """Queue one beacon for a wait with method BEACON; ``payload`` is None when the browser does not report it.
+
+        It counts as soon as the page sends it: what answers it, if anything does, is not kept.
+        """
+        if start.scope not in self._scopes:
+            return
+        data, reason, size = _finalize_body(payload, "application/json")
+        result = {"url": url, "data": data}
+        if reason is not None:
+            result["reason"] = reason
+        self._named[BEACON].keep(_CapturedResponse(start, result, size))
 
     async def wait(
         self,
@@ -384,8 +403,8 @@ class NetworkCapture:
     ) -> dict[str, Any] | None:
         with self._sequence_lock:
             boundary = self._boundary
-        if method == EVENT:
-            return self._events.claim(scope, boundary, url, None, None)
+        if method in _NAMED:
+            return self._named[method].claim(scope, boundary, url, None, None)
         return self._responses.claim(scope, boundary, url, method, status)
 
     def _timeout(
@@ -396,28 +415,29 @@ class NetworkCapture:
         status: int | None,
         timeout_s: float,
     ) -> OpticsError:
-        events = method == EVENT
-        if events:
-            wanted = "event"
-        else:
-            wanted = " ".join(filter(None, (method, str(status) if status else None, "response")))
-        same_page = [r for r in (self._events if events else self._responses).entries if r.start.scope == scope]
+        named = _NAMED[method].rpartition(" ")[2] if method in _NAMED else None
+        wanted = named or " ".join(filter(None, (method, str(status) if status else None, "response")))
+        same_page = [r for r in self._named.get(method or "", self._responses).entries if r.start.scope == scope]
         seen = ", ".join(r.summary() for r in same_page[-10:]) or "none"
         with self._sequence_lock:
             boundary = self._boundary
-        missed_events = not events and any(
-            e.start.scope == scope and e.start.sequence > boundary and e.fits(url, None, None)
-            for e in self._events.entries
-        )
+        missed = [] if named else [
+            f" {what[0].upper()}{what[1:]}s to that URL did arrive: add method={claims} to wait for them."
+            for claims, what in _NAMED.items()
+            if any(
+                e.start.scope == scope and e.start.sequence > boundary and e.fits(url, None, None)
+                for e in self._named[claims].entries
+            )
+        ]
         return OpticsError(
             Code.E0401,
             message=mask_secrets(
                 f"No {wanted} to '{_safe_url(url)}' came within {timeout_s:g}s; "
-                f"other {'events' if events else 'responses'}: {seen}. "
+                f"other {named or 'response'}s: {seen}. "
                 "Only a request that started after the last action counts. A server-sent event counts "
                 f"from when it arrives and only a wait with method={EVENT} claims it; any other streaming "
                 "response is never delivered."
-                + (f" Server-sent events to that URL did arrive: add method={EVENT} to wait for them." if missed_events else "")
+                + "".join(missed)
             ),
         )
 
@@ -459,7 +479,7 @@ def _response_value(response: dict[str, Any], path: str, parsed) -> Any:
                 f"Cannot check JSONPath '{path}'; its body is not kept: {response['reason']}"
             ),
         )
-    matches = parsed.find(response["data"] if "event" in response else response["body"])
+    matches = parsed.find(response["data"] if "data" in response else response["body"])
     if matches:
         return matches[0].value
     raise OpticsError(

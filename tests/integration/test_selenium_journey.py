@@ -688,6 +688,14 @@ def test_binary_media_type_ignores_filename_parameter(orders_sdk):
     network_checks.check_binary_media_type_ignores_filename_parameter(orders_sdk)
 
 
+def test_beacons_are_claimed_one_at_a_time_by_what_the_page_sent(orders_sdk):
+    network_checks.check_beacons_are_claimed_one_at_a_time_by_what_the_page_sent(orders_sdk)
+
+
+def test_only_a_wait_for_a_beacon_claims_one(orders_sdk):
+    network_checks.check_only_a_wait_for_a_beacon_claims_one(orders_sdk)
+
+
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)

@@ -15,7 +15,7 @@ import selenium
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
+from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture, RawResponse, RequestStart
 
 # network.addDataCollector and network.getData arrived in Selenium 4.44, but until 4.50 its network events carried only
 # their own field (response, initiator, error text), with no request, context or timestamp to match them by.
@@ -28,6 +28,7 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 # standard's initiator type instead; there fetch() and XMLHttpRequest have an empty destination.
 _CAPTURED_RESOURCE_TYPES = frozenset({"Fetch", "XHR"})
 _CAPTURED_INITIATORS = frozenset({"fetch", "xmlhttprequest"})
+_BEACON_RESOURCE_TYPE, _BEACON_INITIATOR = "Ping", "beacon"
 # Completions kept while their request's start is still on its way, at most.
 _PARKED_LIMIT = 200
 # Every action waits for one BiDi round trip, whose reply Selenium polls for this often (its default is 0.1 s).
@@ -78,6 +79,13 @@ def _is_fetch_or_xhr(request: dict) -> bool:
     return request.get("destination") == "" and request.get("initiatorType") in _CAPTURED_INITIATORS
 
 
+def _is_beacon(request: dict) -> bool:
+    resource_type = request.get("goog:resourceType")
+    if resource_type is not None:
+        return resource_type == _BEACON_RESOURCE_TYPE
+    return request.get("initiatorType") == _BEACON_INITIATOR
+
+
 def _text(value: dict) -> str:
     if value.get("type") == "base64":
         return base64.b64decode(value.get("value", "")).decode("latin-1")
@@ -110,6 +118,8 @@ class BidiNetworkSource:
         self._network: Any = None
         self._contexts: Any = None
         self._collector: Optional[str] = None
+        self._sent_collector: Optional[str] = None
+        self._beacon_turn = asyncio.Lock()
         self._parents: dict[str, Optional[str]] = {}
         self._closed: set[str] = set()
         # Each request's start; one made before the latest action has a start that no wait can claim.
@@ -140,6 +150,7 @@ class BidiNetworkSource:
             network = driver.network
             created = network.add_data_collector(data_types=["response"], max_encoded_data_size=_KEPT_BODY_BYTES)
             self._network, self._collector = network, created["collector"]
+            self._sent_collector = self._collect_sent_bodies(network)
             for event, handler in (
                 ("before_request_sent", self._request_sent),
                 ("response_completed", self._response_completed),
@@ -159,10 +170,19 @@ class BidiNetworkSource:
             return
         self.unavailable = None
 
+    @staticmethod
+    def _collect_sent_bodies(network: Any) -> Optional[str]:
+        """The collector that keeps what requests send, or None where the browser has none; it still reports responses."""
+        try:
+            return network.add_data_collector(data_types=["request"], max_encoded_data_size=BODY_LIMIT)["collector"]
+        except Exception as e:
+            internal_logger.debug("[Selenium] Request bodies are not captured: %s", e)
+            return None
+
     def detach(self) -> None:
         """Stop capturing and drop every response kept for the session."""
         loop, thread = self._loop, self._thread
-        self._loop = self._thread = self._network = self._contexts = self._collector = None
+        self._loop = self._thread = self._network = self._contexts = self._collector = self._sent_collector = None
         self.unavailable = "The Selenium session has ended"
         if loop is None or thread is None:
             return
@@ -220,6 +240,7 @@ class BidiNetworkSource:
 
     def _start_loop(self) -> None:
         self.capture = NetworkCapture()
+        self._beacon_turn = asyncio.Lock()
         loop = asyncio.new_event_loop()
         thread = threading.Thread(target=loop.run_forever, name="optics-selenium-network", daemon=True)
         thread.start()
@@ -276,10 +297,10 @@ class BidiNetworkSource:
         self._parents = {child: parent for child, parent in self._parents.items() if self._top(child) != context}
         self._started = {key: start for key, start in self._started.items() if start.scope != context}
 
-    def _captured_scope(self, event: Any) -> Optional[str]:
+    def _captured_scope(self, event: Any, wanted: Callable[[dict], bool] = _is_fetch_or_xhr) -> Optional[str]:
         """The open window whose capture takes ``event``'s request, or None when no capture takes it."""
         scope = self._top(_field(event, "context"))
-        if scope is None or scope in self._closed or not _is_fetch_or_xhr(_field(event, "request") or {}):
+        if scope is None or scope in self._closed or not wanted(_field(event, "request") or {}):
             return None
         return scope
 
@@ -297,21 +318,34 @@ class BidiNetworkSource:
         stamp = _field(event, "timestamp")
         return isinstance(stamp, (int, float)) and stamp < self._action_ms - self._clock_error_ms
 
-    def _request_sent(self, event: Any) -> None:
-        scope = self._captured_scope(event)
-        if scope is None:
-            return
+    def _start_of(self, event: Any, scope: str) -> RequestStart:
         self.capture.open_scope(scope)
         if self._made_before_the_action(event):
             # Kept as if its events had come before the action, so that whether a timeout
             # reports it does not depend on when they came.
-            start = self.capture.request_started_before_action(scope)
-        else:
-            start = self.capture.request_started(scope)
+            return self.capture.request_started_before_action(scope)
+        return self.capture.request_started(scope)
+
+    def _request_sent(self, event: Any) -> None:
+        if (scope := self._captured_scope(event, _is_beacon)) is not None:
+            asyncio.get_running_loop().create_task(self._report_beacon(self._start_of(event, scope), _field(event, "request")))
+            return
+        scope = self._captured_scope(event)
+        if scope is None:
+            return
+        start = self._start_of(event, scope)
         if (completed := self._parked.pop(self._key(event), None)) is not None:
             self._complete(start, completed)
         else:
             self._started[self._key(event)] = start
+
+    async def _report_beacon(self, start: RequestStart, request: dict) -> None:
+        # Each payload takes a round trip, so beacons take turns to be queued in the order the page sent them.
+        async with self._beacon_turn:
+            payload = await asyncio.get_running_loop().run_in_executor(
+                None, self._data, "request", self._sent_collector, request.get("request"),
+            )
+            self.capture.beacon_sent(start, str(request.get("url", "")), payload)
 
     def _request_failed(self, event: Any) -> None:
         self._started.pop(self._key(event), None)
@@ -345,7 +379,7 @@ class BidiNetworkSource:
         async def read_body() -> Optional[bytes]:
             nonlocal read
             read = True
-            return await asyncio.get_running_loop().run_in_executor(None, self._body, request_id)
+            return await asyncio.get_running_loop().run_in_executor(None, self._data, "response", self._collector, request_id)
 
         async def describe() -> RawResponse:  # NOSONAR NetworkCapture.request_finished awaits it under its lock
             return RawResponse(
@@ -359,14 +393,15 @@ class BidiNetworkSource:
             if not read and not redirected:
                 self._drop_body(request_id)
 
-    def _body(self, request_id: Any) -> Optional[bytes]:
-        network, collector = self._network, self._collector
-        if network is None:
+    def _data(self, data_type: str, collector: Optional[str], request_id: Any) -> Optional[bytes]:
+        """The request's or the response's body, which the browser may then free."""
+        network = self._network
+        if network is None or collector is None:
             return None
         try:
-            result = network.get_data(data_type="response", collector=collector, request=request_id, disown=True)
+            result = network.get_data(data_type=data_type, collector=collector, request=request_id, disown=True)
         except Exception as e:  # the browser let the body go, or the session is ending
-            internal_logger.debug("[Selenium] A response body was unavailable: %s", e)
+            internal_logger.debug("[Selenium] A %s body was unavailable: %s", data_type, e)
             return None
         value = (result or {}).get("bytes") or {}
         if value.get("type") == "base64":

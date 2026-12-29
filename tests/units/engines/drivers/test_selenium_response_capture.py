@@ -1,5 +1,6 @@
 """The Selenium driver's WebDriver BiDi source for Wait For Response, without a browser."""
 import base64
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -105,6 +106,47 @@ def test_a_completion_handled_before_its_start_is_still_captured(session):
 
     assert (response["status"], response["body"]) == (200, {"n": 1})
     assert driver.network.read == ["r1"]
+
+
+def test_beacons_are_queued_in_the_order_the_page_sent_them(session, monkeypatch):
+    source, driver = session
+    sent = {"slow": b'{"n": 1}', "fast": b'{"n": 2}'}
+
+    def get_data(data_type, collector, request, disown):
+        assert data_type == "request"
+        if request == "slow":
+            released.wait(5)
+        else:
+            released.set()
+        return {"bytes": {"type": "base64", "value": base64.b64encode(sent[request]).decode()}}
+
+    released = threading.Event()
+    threading.Timer(0.2, released.set).start()
+    monkeypatch.setattr(driver.network, "get_data", get_data)
+    source.capture.action_started()
+    for request_id in sent:
+        driver.network.handlers["before_request_sent"](_sent(request_id, **{"goog:resourceType": "Ping"}))
+
+    assert [source.wait("window", "/api/orders", "BEACON", None, 2)["data"]["n"] for _ in sent] == [1, 2]
+
+
+@pytest.mark.parametrize("request_type", [{"goog:resourceType": "Ping"}, {"goog:resourceType": None, "initiatorType": "beacon"}],
+                         ids=["chrome", "firefox"])
+def test_a_browser_that_keeps_no_request_bodies_still_reports_beacons(session, monkeypatch, request_type):
+    source, driver = session
+
+    def responses_only(data_types, max_encoded_data_size):
+        if data_types != ["response"]:
+            raise ValueError("invalid argument: dataTypes")
+        return {"collector": "collector-1"}
+
+    monkeypatch.setattr(driver.network, "add_data_collector", responses_only)
+    source.detach()
+    source.attach(driver)
+    driver.network.handlers["before_request_sent"](_sent("b1", **request_type))
+
+    assert source.wait("window", "/api/orders", "BEACON", None, 2) == {"url": ORDERS, "data": None, "reason": "unavailable"}
+    assert driver.network.read == []
 
 
 def test_an_action_waits_for_the_events_the_browser_sent_before_it(session):

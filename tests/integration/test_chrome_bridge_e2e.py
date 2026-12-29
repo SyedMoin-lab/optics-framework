@@ -642,6 +642,29 @@ def test_handle_dialogs_lasts_across_navigation_and_time(bridge, chrome):
         bridge.devtools.dismiss_dialog("dialog.html")
 
 
+def test_handle_dialogs_answers_in_every_tab_of_the_run(bridge, chrome):
+    driver, opener = chrome("popup.html", trusted_input=True)
+    driver.press_element("css=#open")
+    assert ChromeScreen(driver).locate("css=#done") is not None
+    driver.handle_dialogs(True)
+    driver.close_window()
+    driver.press_element("css=#remove")
+    assert driver.get_text_element("css=#status") == "removed", "the opener of the popup Handle Dialogs ran in"
+    driver.launch_other_app(bridge.url("dialog.html")[0])
+    driver.press_element("css=#ask")
+    assert driver.get_text_element("css=#out") == "confirm:true", "a tab opened after Handle Dialogs"
+    bridge.devtools.call("Target.closeTarget", {"targetId": bridge.devtools.target(opener)["targetId"]})
+    wait_until(lambda: bridge.devtools.target(opener) is None, what="the first tab to close by itself")
+    driver.handle_dialogs(True)
+    assert driver.window_titles() == ["Dialog Page"], "a tab of the run that closed by itself"
+    driver.launch_other_app("chrome://version")
+    driver.close_window()
+    driver.terminate()
+    driver.launch_app(bridge.url("dialog.html")[0])
+    driver.press_element("css=#ask")
+    assert driver.get_text_element("css=#out") == "confirm:false", "a run that begins again"
+
+
 def test_dialog_outside_an_action_fails_fast(bridge, chrome):
     driver, _ = chrome("dialog.html", action_timeout_ms=10000)
     try:

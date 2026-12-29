@@ -113,7 +113,6 @@ class _Tab:
     opener: int | None = None
     lock_id: str = ""
     log_seq: int = 0
-    armed: bool = False
 
 
 def _scroll_delta(direction: str, pixels: int) -> tuple[int, int]:
@@ -256,6 +255,7 @@ class Chrome(DriverInterface):
         self._tab_id: int | None = None
         self._tabs: dict[int, _Tab] = {}
         self._last_dialog_message: str | None = None
+        self._dialog_answer: dict[str, Any] | None = None
         self._clipboard_used = False
         self._logs = SessionLog()
         self._network = ChromeNetwork(self._rpc) if self.capabilities.capture_responses else None
@@ -412,6 +412,8 @@ class Chrome(DriverInterface):
         self._rpc("tabs.own", {"tabId": tab_id, "capture": True, "fresh": fresh})
         for held in self._held.values():
             self._rpc("cdp.hold", {"tabId": tab_id, **held})
+        if self._dialog_answer is not None:
+            self._arm_dialogs(tab_id)
         if not owned:
             tab.log_seq = int(self._rpc("page.logs", {"tabId": tab_id, "sinceSeq": None}).get("nextSeq") or 0)
         self._tab_id = tab_id
@@ -737,7 +739,7 @@ class Chrome(DriverInterface):
         if tab.owned:
             self._rpc(_TABS_CLOSE, {"tabId": tab_id}, timeout_ms=_CLOSE_TIMEOUT_MS)
             return
-        if tab.armed:
+        if self._dialog_answer is not None:
             self._rpc("dialog.disarm", {"tabId": tab_id})
         self._rpc("tabs.disown", {"tabId": tab_id})
 
@@ -778,6 +780,7 @@ class Chrome(DriverInterface):
             self._tabs.clear()
             self._tab_id = None
             self._held.clear()
+            self._dialog_answer = None
             self._pending_releases.clear()
             if self._network is not None:
                 self._network.forget()
@@ -986,11 +989,27 @@ class Chrome(DriverInterface):
         self._capture_event(event_name)
 
     def handle_dialogs(self, accept: bool, text: str | None = None) -> None:
-        params: dict[str, Any] = {"accept": bool(accept)}
+        """Answer the dialogs of every tab of the run, and of each tab it takes later."""
+        answer: dict[str, Any] = {"accept": bool(accept)}
         if text is not None:
-            params["promptText"] = str(text)
-        self._page_rpc("dialog.arm", params)
-        self._tabs[self._bound_tab()].armed = True
+            answer["promptText"] = str(text)
+        self._page_rpc("dialog.arm", answer)
+        self._dialog_answer = answer
+        for tab_id in [other for other in self._tabs if other != self._tab_id]:
+            try:
+                self._arm_dialogs(tab_id)
+            except OpticsError as exc:
+                if not _tab_gone(exc, tab_id):
+                    raise
+                self._forget_tab(tab_id)
+
+    def _arm_dialogs(self, tab_id: int) -> None:
+        """Give ``tab_id`` the run's answer; a tab that cannot take it, such as a browser page, does not fail the step."""
+        try:
+            self._rpc("dialog.arm", {"tabId": tab_id, **self._dialog_answer})
+        except OpticsError as exc:
+            raise_if_session_dead(exc)
+            internal_logger.warning("[Chrome] Tab %s does not get the answer of Handle Dialogs: %s", tab_id, exc.summary)
 
     def dialog_message(self) -> str | None:
         if self._tab_id is not None:

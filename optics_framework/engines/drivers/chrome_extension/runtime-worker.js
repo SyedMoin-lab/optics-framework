@@ -29,12 +29,23 @@ const MAX_NOTICES = 30;
 // The fetch and XHR events an armed tab keeps between two reads of a wait; past it the oldest goes.
 const MAX_NETWORK_EVENTS = 2000;
 const NETWORK_TYPES = new Set(['Fetch', 'XHR']);
+// The WebSocket messages an armed tab keeps beside those events, by count and by characters in all: a reply to the
+// run stays under the 64 MiB that Chrome passes on. Past either the oldest goes.
+const MAX_MESSAGES = 200;
+const MAX_MESSAGES_CHARS = 10_000_000;
+const MAX_SOCKETS = 200;
 const NETWORK_EVENTS = new Set([
   'Network.requestWillBeSent',
   'Network.responseReceived',
   'Network.dataReceived',
   'Network.loadingFinished',
   'Network.loadingFailed',
+]);
+const SOCKET_EVENTS = new Set([
+  'Network.webSocketCreated',
+  'Network.webSocketWillSendHandshakeRequest',
+  'Network.webSocketFrameReceived',
+  'Network.webSocketClosed',
 ]);
 // What a run may keep in force on a tab. Chrome drops each one when the tab's debugger session ends.
 const HELD_METHODS = new Set([
@@ -1660,6 +1671,10 @@ function onDebuggerEvent(source, method, params) {
     keepNetworkEvent(source.tabId, method, params);
     return;
   }
+  if (SOCKET_EVENTS.has(method)) {
+    keepSocketEvent(source.tabId, method, params);
+    return;
+  }
   if (method !== 'Page.javascriptDialogOpening') return;
   const state = tabStates.get(source.tabId);
   if (!state?.policy) return;
@@ -1685,7 +1700,7 @@ async function attachDebuggerSession(tabId) {
   const current = debuggerSessions.get(tabId);
   if (current) return current.ready;
   const session = {
-    tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, networkPinned: false, networkEnabled: false, holds: new Map(), detaching: null,
+    tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, networkPinned: false, networkEnabled: false, sockets: new Map(), holds: new Map(), detaching: null,
   };
   debuggerSessions.set(tabId, session);
   session.ready = chrome.debugger.attach(session.target, DEBUGGER_PROTOCOL_VERSION).then(
@@ -1899,7 +1914,10 @@ async function armNetwork(tabId, buffers) {
     const state = tabState(tabId);
     // The cursor is read before Chrome's clock: a request that starts while the clock is read keeps its place.
     const nextSeq = state.network?.nextSeq ?? 0;
-    capture = { events: [], requests: new Set(), allowedIds: new Set(), nextSeq, allowedOrigins: buffers.allowedOrigins };
+    capture = {
+      events: [], messages: [], requests: new Set(), allowedIds: new Set(), nextSeq,
+      allowedOrigins: buffers.allowedOrigins, maxMessage: positiveInt(buffers.maxResourceBufferSize) ?? Infinity,
+    };
     state.network = capture;
     const { metrics } = await cdpSend(session.target, 'Performance.getMetrics');
     assertArmLive(session, epoch, state, capture);
@@ -1952,6 +1970,38 @@ function keepNetworkEvent(tabId, method, params) {
   if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') network.requests.delete(params.requestId);
 }
 
+// A socket lives on while its tab is armed again and again, so its URL stays with the debugger session.
+function keepSocketEvent(tabId, method, params) {
+  const sockets = debuggerSessions.get(tabId)?.sockets;
+  if (!sockets) return;
+  if (method === 'Network.webSocketCreated') {
+    sockets.set(params.requestId, { url: params.url, origin: '' });
+    if (sockets.size > MAX_SOCKETS) sockets.delete(sockets.keys().next().value);
+    return;
+  }
+  const socket = sockets.get(params.requestId);
+  if (!socket) return;
+  if (method === 'Network.webSocketWillSendHandshakeRequest') socket.origin = headerValue(params.request?.headers, 'origin') || '';
+  else if (method === 'Network.webSocketClosed') sockets.delete(params.requestId);
+  else keepMessage(tabStates.get(tabId)?.network, socket, method, params);
+}
+
+// With allowed_origins, a message counts only when the page or frame that opened its socket is on the list.
+function keepMessage(network, socket, method, { requestId, timestamp, response }) {
+  if (!network || !originInList(socket.origin, network.allowedOrigins)) return;
+  const binary = response.opcode !== 1;
+  // The run says of a binary or oversized message only that it came, so its payload stays here.
+  const text = binary || response.payloadData.length > network.maxMessage ? undefined : response.payloadData;
+  network.messages.push({ seq: network.nextSeq, method, params: { requestId, timestamp, url: socket.url, binary, text } });
+  network.nextSeq += 1;
+  let chars = network.messages.reduce((sum, message) => sum + messageChars(message), 0);
+  while (network.messages.length > MAX_MESSAGES || chars > MAX_MESSAGES_CHARS) chars -= messageChars(network.messages.shift());
+}
+
+function messageChars({ params }) {
+  return params.text?.length ?? 0;
+}
+
 // Only what the run reads of each event: a request's initiator stack or post data can be large.
 function networkParams(method, params) {
   const { requestId } = params;
@@ -1974,7 +2024,9 @@ async function networkTake(params) {
   if (!network) return { events: [], nextSeq: Number(params.sinceSeq) || 0 };
   const since = Number(params.sinceSeq) || 0;
   network.events = network.events.filter((event) => event.seq >= since);
-  return { events: network.events.map(({ method, params: eventParams }) => ({ method, params: eventParams })), nextSeq: network.nextSeq };
+  network.messages = network.messages.filter((event) => event.seq >= since);
+  // Messages go first: none of them waits behind a response whose body the run has yet to read.
+  return { events: [...network.messages, ...network.events].map(({ method, params: eventParams }) => ({ method, params: eventParams })), nextSeq: network.nextSeq };
 }
 
 async function networkBody(params) {

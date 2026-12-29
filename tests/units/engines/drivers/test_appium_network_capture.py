@@ -353,10 +353,11 @@ def test_error_paths_native_screen_unarmed_target_and_dead_session(monkeypatch, 
         optics.wait_for_response("/api/orders", timeout="0")
     assert unarmed.value.code == Code.E0401
 
-    # Android capture reads no server-sent events, so a wait for one is refused at once, not timed out.
-    with pytest.raises(OpticsError, match="server-sent events") as no_events:
-        optics.wait_for_response("/api/orders", method="EVENT", timeout="1")
-    assert no_events.value.code == Code.E0105
+    # Android capture reads no server-sent events or WebSocket messages, so a wait for one is refused at once, not timed out.
+    for method, what in (("EVENT", "server-sent events"), ("WEBSOCKET", "WebSocket messages")):
+        with pytest.raises(OpticsError, match=what) as unread:
+            optics.wait_for_response("/api/orders", method=method, timeout="1")
+        assert unread.value.code == Code.E0105
 
     # Unsupported performance logs raise E0105; a dead session raises E0106.
     fake.log_error = WebDriverException("log type 'performance' is not supported")

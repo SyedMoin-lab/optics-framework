@@ -48,10 +48,13 @@ class FakeNetwork:
             ("Network.dataReceived", {"dataLength": len(body) if isinstance(body, str) else 1}),
             ("Network.loadingFinished", {}),
         ):
-            seq = self.next_seq.get(tab, 0)
-            self.events.setdefault(tab, []).append((seq, {"method": method, "params": {"requestId": request_id, **params}}))
-            self.next_seq[tab] = seq + 1
+            self.keep(tab, method, {"requestId": request_id, **params})
         self.bodies[request_id] = body
+
+    def keep(self, tab: int, method: str, params: dict[str, Any]) -> None:
+        seq = self.next_seq.get(tab, 0)
+        self.events.setdefault(tab, []).append((seq, {"method": method, "params": params}))
+        self.next_seq[tab] = seq + 1
 
     def arm(self, tab: int) -> dict[str, Any]:
         self.clock += 1
@@ -118,6 +121,25 @@ def test_a_request_that_began_before_the_press_is_not_claimed_though_its_events_
 
     assert missed.value.code == Code.E0401
     assert "No response to '/api/orders' came within 0.5s" in missed.value.message
+
+
+def test_a_message_that_came_before_the_press_is_not_claimed_though_it_is_read_after(broker):
+    network = FakeNetwork()
+    feed = {"requestId": "s1", "url": "wss://shop.test/feed", "binary": False}
+
+    def updates() -> None:
+        for text, came in (("early", -0.5), ("filled", 0.5)):
+            network.keep(7, "Network.webSocketFrameReceived", {**feed, "text": text, "timestamp": network.cutoff[7] + came})
+
+    network.on_press.append(updates)
+    with FakeExtensionHost(label="Work", handler=network.handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        message = driver.wait_for_response("/feed", "WEBSOCKET", None, 2)
+        driver.terminate()
+
+    assert message == {"url": "wss://shop.test/feed", "data": "filled"}
 
 
 def test_a_launch_arms_the_tab_it_opens_before_the_page_loads(broker):

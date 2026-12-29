@@ -21,6 +21,10 @@ from optics_framework.common.logging_config import mask_secret_values, mask_secr
 BODY_LIMIT = 1_000_000
 # The method a wait names to claim a server-sent event instead of a fetch or XHR response.
 EVENT = "EVENT"
+# The method a wait names to claim a message that a WebSocket of the page receives.
+WEBSOCKET = "WEBSOCKET"
+# What reaches a page without a request of its own, by the method that claims it.
+_PUSHED = {EVENT: "server-sent event", WEBSOCKET: "WebSocket message"}
 _TOO_LARGE = "too large"
 _BUFFER_BYTES = 20_000_000
 _BUFFER_COUNT = 200
@@ -73,6 +77,8 @@ class _CapturedResponse:
     def summary(self) -> str:
         if "event" in self.result:
             return f"event {self.result['event']} {_safe_url(self.result['url'])}"
+        if "data" in self.result:
+            return f"message {_safe_url(self.result['url'])}"
         return f"{self.result['method']} {self.result['status']} {_safe_url(self.result['url'])}"
 
 
@@ -216,12 +222,14 @@ class NetworkCapture:
     action_started may be called from a different thread.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, messages: bool = False) -> None:
+        """``messages`` says that the source reports WebSocket messages through ``message_received``."""
         self._scopes: set[Hashable] = set()
         self._responses = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
-        # Events have a buffer of their own, so a busy stream never pushes a response out.
-        self._events = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
-        self._records_events = False
+        # Events and messages have buffers of their own, so a busy stream never pushes a response out.
+        self._pushed = {method: _Buffer(_BUFFER_COUNT, _BUFFER_BYTES) for method in _PUSHED}
+        # What a wait may claim beside responses; a wait for anything else is refused.
+        self._recorded = {WEBSOCKET} if messages else set()
         self._sequence = self._boundary = 0
         self._sequence_lock = Lock()
         self._completion_lock = asyncio.Lock()
@@ -231,18 +239,18 @@ class NetworkCapture:
 
     def close_scope(self, scope: Hashable) -> None:
         self._scopes.discard(scope)
-        self._responses.drop_scope(scope)
-        self._events.drop_scope(scope)
+        for buffer in (self._responses, *self._pushed.values()):
+            buffer.drop_scope(scope)
 
     def clear(self) -> None:
         self._scopes.clear()
-        self._responses.clear()
-        self._events.clear()
-        self._records_events = False
+        for buffer in (self._responses, *self._pushed.values()):
+            buffer.clear()
+        self._recorded.discard(EVENT)
 
     def record_events(self) -> None:
         """Say that the source reports server-sent events through ``event_received``; until then a wait for one is refused."""
-        self._records_events = True
+        self._recorded.add(EVENT)
 
     def action_started(self) -> None:
         with self._sequence_lock:
@@ -310,18 +318,28 @@ class NetworkCapture:
         self, scope: Hashable, url: str, event: str, data: str, event_id: str
     ) -> None:
         """Queue one server-sent event for a wait with method EVENT; it counts from when it arrives, not when its stream opened."""
+        self._push(EVENT, scope, {"url": url, "event": event, "data": None, "id": event_id}, data)
+
+    def message_received(self, scope: Hashable, url: str, data: str | bytes | None) -> None:
+        """Queue one message a WebSocket received for a wait with method WEBSOCKET; it counts from when it arrives.
+
+        ``data`` is the text, the bytes of a binary message, or None for a text the source found too long to keep.
+        """
+        self._push(WEBSOCKET, scope, {"url": url, "data": None}, data)
+
+    def _push(self, method: str, scope: Hashable, result: dict[str, Any], data: str | bytes | None) -> None:
         start = self.request_started(scope)
-        # No completion lock: events keep a buffer of their own, so one never waits behind a response's body read.
+        # No completion lock: what is pushed has a buffer of its own, so it never waits behind a response's body read.
         if scope not in self._scopes:
             return
-        raw = data.encode("utf-8", errors="replace")
-        result: dict[str, Any] = {"url": url, "event": event, "data": None, "id": event_id}
-        if len(raw) > BODY_LIMIT:
-            result["reason"] = _TOO_LARGE
-            self._events.keep(_CapturedResponse(start, result, 0))
-            return
-        result["data"] = _decode(raw, "application/json")
-        self._events.keep(_CapturedResponse(start, result, len(raw)))
+        raw = data.encode("utf-8", errors="replace") if isinstance(data, str) else b""
+        if isinstance(data, bytes):
+            result["reason"] = "binary"
+        elif data is None or len(raw) > BODY_LIMIT:
+            result["reason"], raw = _TOO_LARGE, b""
+        else:
+            result["data"] = _decode(raw, "application/json")
+        self._pushed[method].keep(_CapturedResponse(start, result, len(raw)))
 
     async def wait(
         self,
@@ -343,10 +361,10 @@ class NetworkCapture:
 
     def _wanted_method(self, method: str | None) -> str | None:
         method = method.upper() if method else None
-        if method == EVENT and not self._records_events:
+        if method in _PUSHED and method not in self._recorded:
             raise OpticsError(
                 Code.E0105,
-                message=f"This driver does not record server-sent events, so a wait with method={EVENT} cannot be met.",
+                message=f"This driver does not record {_PUSHED[method]}s, so a wait with method={method} cannot be met.",
             )
         return method
 
@@ -384,8 +402,8 @@ class NetworkCapture:
     ) -> dict[str, Any] | None:
         with self._sequence_lock:
             boundary = self._boundary
-        if method == EVENT:
-            return self._events.claim(scope, boundary, url, None, None)
+        if method in _PUSHED:
+            return self._pushed[method].claim(scope, boundary, url, None, None)
         return self._responses.claim(scope, boundary, url, method, status)
 
     def _timeout(
@@ -396,28 +414,29 @@ class NetworkCapture:
         status: int | None,
         timeout_s: float,
     ) -> OpticsError:
-        events = method == EVENT
-        if events:
-            wanted = "event"
-        else:
-            wanted = " ".join(filter(None, (method, str(status) if status else None, "response")))
-        same_page = [r for r in (self._events if events else self._responses).entries if r.start.scope == scope]
+        pushed = _PUSHED[method].rpartition(" ")[2] if method in _PUSHED else None
+        wanted = pushed or " ".join(filter(None, (method, str(status) if status else None, "response")))
+        same_page = [r for r in self._pushed.get(method or "", self._responses).entries if r.start.scope == scope]
         seen = ", ".join(r.summary() for r in same_page[-10:]) or "none"
         with self._sequence_lock:
             boundary = self._boundary
-        missed_events = not events and any(
-            e.start.scope == scope and e.start.sequence > boundary and e.fits(url, None, None)
-            for e in self._events.entries
-        )
+        missed = [] if pushed else [
+            f" {what[0].upper()}{what[1:]}s to that URL did arrive: add method={claims} to wait for them."
+            for claims, what in _PUSHED.items()
+            if any(
+                e.start.scope == scope and e.start.sequence > boundary and e.fits(url, None, None)
+                for e in self._pushed[claims].entries
+            )
+        ]
         return OpticsError(
             Code.E0401,
             message=mask_secrets(
                 f"No {wanted} to '{_safe_url(url)}' came within {timeout_s:g}s; "
-                f"other {'events' if events else 'responses'}: {seen}. "
-                "Only a request that started after the last action counts. A server-sent event counts "
-                f"from when it arrives and only a wait with method={EVENT} claims it; any other streaming "
-                "response is never delivered."
-                + (f" Server-sent events to that URL did arrive: add method={EVENT} to wait for them." if missed_events else "")
+                f"other {pushed or 'response'}s: {seen}. "
+                "Only a request that started after the last action counts. A server-sent event or WebSocket message "
+                f"counts from when it arrives and only a wait with method={EVENT} or method={WEBSOCKET} claims it; "
+                "any other streaming response is never delivered."
+                + "".join(missed)
             ),
         )
 
@@ -459,7 +478,7 @@ def _response_value(response: dict[str, Any], path: str, parsed) -> Any:
                 f"Cannot check JSONPath '{path}'; its body is not kept: {response['reason']}"
             ),
         )
-    matches = parsed.find(response["data"] if "event" in response else response["body"])
+    matches = parsed.find(response["data"] if "data" in response else response["body"])
     if matches:
         return matches[0].value
     raise OpticsError(

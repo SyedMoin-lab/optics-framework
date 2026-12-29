@@ -667,6 +667,13 @@ def orders_sdk(_browser_sdk, shop):
     return _browser_sdk
 
 
+@pytest.mark.parametrize(("method", "what"), [("EVENT", "server-sent events"), ("WEBSOCKET", "WebSocket messages")])
+def test_a_wait_for_what_webdriver_bidi_does_not_report_is_refused_at_once(orders_sdk, method, what):
+    with pytest.raises(OpticsError, match=f"does not record {what}") as refused:
+        orders_sdk.wait_for_response("/api/orders", method=method)
+    assert refused.value.code == Code.E0105
+
+
 def test_sdk_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk):
     network_checks.check_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk)
 

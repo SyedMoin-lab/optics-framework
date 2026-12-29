@@ -1328,6 +1328,48 @@ def orders_sdk(bridge, shop):
         yield sdk
 
 
+@pytest.fixture
+def order_feed():
+    with network_checks.order_feed() as feed:
+        yield feed
+
+
+def test_messages_after_a_press_are_claimed_one_at_a_time(orders_sdk, order_feed):
+    network_checks.check_messages_after_a_press_are_claimed_one_at_a_time(orders_sdk, order_feed)
+
+
+def test_a_busy_socket_keeps_its_newest_messages_and_every_response(orders_sdk, order_feed):
+    network_checks.check_a_busy_socket_keeps_its_newest_messages_and_every_response(orders_sdk, order_feed)
+
+
+def test_a_message_past_the_size_limit_says_why_it_is_not_kept(orders_sdk, order_feed):
+    network_checks.check_a_message_past_the_size_limit_says_why_it_is_not_kept(orders_sdk, order_feed)
+
+
+def test_a_wait_that_misses_messages_says_how_to_claim_them(orders_sdk, order_feed):
+    network_checks.check_a_wait_that_misses_messages_says_how_to_claim_them(orders_sdk, order_feed)
+
+
+def test_a_tab_keeps_no_message_of_a_socket_opened_outside_allowed_origins(bridge, shop, order_feed):
+    away = shop.replace("127.0.0.1", "localhost")
+    greeted = "new Promise((done) => { const s = new WebSocket('%s'); s.onmessage = () => done(1); })"
+    driver = Chrome({"capabilities": {**NETWORK_CAPS, "allowed_origins": [shop]}})
+    driver.launch_app(f"{shop}/network.html")
+    try:
+        bridge.devtools.evaluate(f"{shop}/network.html", f"location.href = '{away}/network.html'")
+        bridge.devtools.evaluate(f"{away}/network.html", greeted % f"{order_feed}?away")
+        bridge.devtools.evaluate(f"{away}/network.html", f"location.href = '{shop}/network.html'")
+        bridge.devtools.evaluate(f"{shop}/network.html", greeted % f"{order_feed}?home")
+        home = driver.wait_for_response("/feed", "WEBSOCKET", None, 5)
+        with pytest.raises(OpticsError) as away_wait:
+            driver.wait_for_response("/feed", "WEBSOCKET", None, 2)
+    finally:
+        driver.terminate()
+
+    assert home == {"url": f"{order_feed}?home", "data": "hello"}
+    assert (away_wait.value.code, "?away" in str(away_wait.value)) == (Code.E0401, False)
+
+
 def test_sdk_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk):
     network_checks.check_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk)
 

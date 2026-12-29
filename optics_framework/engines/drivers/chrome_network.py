@@ -21,6 +21,9 @@ NETWORK_BUFFERS = {"maxResourceBufferSize": BODY_LIMIT, "maxTotalBufferSize": 20
 # The longest one read of the tab's events, or of one body, may take.
 _READ_TIMEOUT_MS = 5_000
 
+# One message a WebSocket of the tab received; the extension adds the socket's URL.
+_MESSAGE = "Network.webSocketFrameReceived"
+
 Rpc = Callable[..., Any]
 
 
@@ -37,7 +40,7 @@ class ChromeNetwork:
 
     def __init__(self, rpc: Rpc) -> None:
         self._rpc = rpc
-        self._capture = NetworkCapture()
+        self._capture = NetworkCapture(messages=True)
         self._responses = CdpResponses(self._capture)
         self.tab: int | None = None
         self._next_seq = 0
@@ -143,10 +146,20 @@ class ChromeNetwork:
         while self._backlog:
             event = self._backlog[0]
             try:
-                self._responses.event(tab_id, event["method"], event["params"], lambda request_id: self._read_body(tab_id, request_id, deadline))
+                if event["method"] == _MESSAGE:
+                    self._record_message(tab_id, event["params"])
+                else:
+                    self._responses.event(tab_id, event["method"], event["params"], lambda request_id: self._read_body(tab_id, request_id, deadline))
             except _OutOfTime:
                 return
             self._backlog.popleft()
+
+    def _record_message(self, tab_id: int, params: dict[str, Any]) -> None:
+        url, stamp, text = params.get("url"), params.get("timestamp"), params.get("text")
+        if not isinstance(url, str) or not is_number(stamp) or stamp <= self._responses.cutoff:
+            return
+        kept = text if isinstance(text, str) else None
+        self._capture.message_received(tab_id, url, b"" if params.get("binary") else kept)
 
     def _read_body(self, tab_id: int, request_id: str, deadline: float) -> bytes | None:
         left_ms = int((deadline - monotonic()) * 1000)

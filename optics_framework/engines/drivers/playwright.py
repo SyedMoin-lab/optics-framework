@@ -23,6 +23,7 @@ from playwright.async_api import (
     Page,
     Request,
     WebError,
+    WebSocket,
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
@@ -267,7 +268,7 @@ class Playwright(DriverInterface):
         self._trace_output: pathlib.Path | None = None
         self._trace_dir: pathlib.Path | None = None
         self._tracing = False
-        self._network = NetworkCapture()
+        self._network = NetworkCapture(messages=True)
         self._mocks: dict[str, dict[str, Any]] = {}
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
@@ -600,6 +601,10 @@ class Playwright(DriverInterface):
         page.on("request", lambda request: self._on_request(page, request))
         page.on("requestfinished", self._on_request_finished)
         page.on("requestfailed", lambda request: self._started.pop(request, None))
+        page.on("websocket", lambda socket: self._on_websocket(page, socket))
+
+    def _on_websocket(self, page: Page, socket: WebSocket):
+        socket.on("framereceived", lambda data: self._network.message_received(page, socket.url, data))
 
     def _on_download(self, download: Download):
         self._downloads.append(download)

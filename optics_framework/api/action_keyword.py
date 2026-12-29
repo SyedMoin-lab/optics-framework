@@ -6,7 +6,7 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.network_capture import EVENT, check_response_body, prepare_response_assertion
+from optics_framework.common.network_capture import EVENT, WEBSOCKET, check_response_body, prepare_response_assertion
 from optics_framework.common.logging_config import (
     internal_logger,
     is_secret_value,
@@ -1010,14 +1010,17 @@ class ActionKeyword:
         is recorded from its next navigation. Any other wait never claims an event, and events are kept
         apart from responses, so a busy stream does not push responses out. Other streaming responses,
         including streams read with fetch(), are never delivered. The ``set-cookie`` header value is hidden.
+        On Playwright and the chrome driver, ``method=WEBSOCKET`` claims a message that a WebSocket of the
+        page receives, as ``url`` and ``data``, by the same rules; a binary or oversized one has ``data=None``
+        and a ``reason``.
         Bodies are limited to 1 MB after decoding, so gzip, br and chunked JSON or text is kept.
         Redirects and empty, binary, oversized or unavailable bodies return metadata with
         ``body=None`` and a ``reason``.
 
         :param url: A substring if it has no asterisk (e.g. /api/orders also finds /api/orders/123).
             With an asterisk, match the whole URL including its query. ``*`` stops at ``/`` and ``**`` can cross it.
-        :param method: The request's method; any when left out. ``EVENT`` waits for a server-sent event.
-        :param status: The response's status; any when left out. An event has none.
+        :param method: The request's method; any when left out. ``EVENT`` waits for a server-sent event and ``WEBSOCKET`` for a WebSocket message.
+        :param status: The response's status; any when left out. An event or message has none.
         :param path: A JSONPath that the response body must match.
         :param condition: What the first value at ``path`` must meet, such as ``len($) > 0``.
         :param timeout: Seconds to wait.
@@ -1030,8 +1033,8 @@ class ActionKeyword:
         parsed = prepare_response_assertion(path, condition) if path is not None else None
         code = _bounded(status, "status", 100, 599) if status is not None and str(status).strip() else None
         method = (method or "").strip() or None
-        if code is not None and method is not None and method.upper() == EVENT:
-            raise OpticsError(Code.E0403, message=f"A server-sent event has no status; leave status out with method={EVENT}")
+        if code is not None and method is not None and method.upper() in (EVENT, WEBSOCKET):
+            raise OpticsError(Code.E0403, message=f"Only a response has a status; leave status out with method={method.upper()}")
         response = self.driver.wait_for_response(
             url, method, code, _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float),
         )

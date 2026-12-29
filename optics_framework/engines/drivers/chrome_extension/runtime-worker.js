@@ -401,6 +401,7 @@ function tabState(tabId) {
       windowUntil: 0,
       owned: false,
       capture: false,
+      leaves: false,
       openerTabId: null,
       notices: [],
       logs: [],
@@ -634,6 +635,7 @@ async function tabOwn(params, owned) {
   if (owned) {
     state.owned = true;
     state.capture = params.capture === true;
+    state.leaves = params.opened === true;
   }
   await sendControl({ tabId: tab.id, allFrames: true }, controlDetail(state));
   return { tabId: tab.id, owned, capture: state.capture };
@@ -784,6 +786,7 @@ function controlDetail(state) {
     windowMs: Math.max(0, state.windowUntil - Date.now()),
     policy: state.policy,
     capture: state.capture,
+    leaves: state.leaves,
   });
 }
 
@@ -1098,7 +1101,7 @@ async function frameTree(tabId) {
   return new Map((frames || []).map((frame) => [frame.frameId, frame.parentFrameId]));
 }
 
-const RELEASED = { windowUntil: 0, policy: null, capture: false };
+const RELEASED = { windowUntil: 0, policy: null, capture: false, leaves: false };
 const TOP_FRAME = { x: 0, y: 0, scaleX: 1, scaleY: 1, prefix: '', view: true };
 
 // The part of a frame's own window that the screen shows through its iframe and every iframe above it, or null.
@@ -1663,7 +1666,8 @@ function onDebuggerEvent(source, method, params) {
   if (method !== 'Page.javascriptDialogOpening') return;
   const state = tabStates.get(source.tabId);
   if (!state?.policy) return;
-  const command = { accept: state.policy.accept };
+  // Dismissing "Leave site?" would keep the page that a step leaves.
+  const command = { accept: state.policy.accept || params.type === 'beforeunload' };
   if (params.type === 'prompt') command.promptText = state.policy.promptText ?? params.defaultPrompt ?? '';
   state.lastDialogMessage = params.message;
   chrome.debugger.sendCommand(source, 'Page.handleJavaScriptDialog', command).catch(() => {});

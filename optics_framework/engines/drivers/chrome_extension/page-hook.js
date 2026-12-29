@@ -23,7 +23,7 @@
     confirm: window.confirm,
     prompt: window.prompt,
   };
-  let control = { until: 0, policy: null, capture: false };
+  let control = { until: 0, policy: null, capture: false, leaves: false };
 
   document.addEventListener(CONTROL_EVENT, (event) => {
     try {
@@ -32,8 +32,10 @@
         until: Date.now() + Math.max(0, Math.min(120000, Number(detail.windowMs) || 0)),
         policy: detail.policy && typeof detail.policy === 'object' ? detail.policy : null,
         capture: detail.capture === true,
+        leaves: detail.leaves === true,
       };
       if (control.capture) installConsoleCapture();
+      if (control.leaves) wrapLeaving();
     } catch {
       // Ignore malformed control messages.
     }
@@ -92,6 +94,46 @@
       }
       return value;
     }, type);
+  }
+
+  // Chrome asks "Leave site?" when a page cancels its beforeunload event, or returns a value from onbeforeunload,
+  // and a run then waits for an answer that nobody gives. In a tab Optics opened the page's handlers still run,
+  // since one may save a draft, but they cannot make Chrome ask.
+  const unasking = new WeakSet();
+  let leavingWrapped = false;
+
+  function wrapHandler() {
+    const handler = window.onbeforeunload;
+    if (!handler || unasking.has(handler)) return;
+    const unasked = function (...args) {
+      const answer = handler.apply(this, args);
+      return control.leaves ? undefined : answer;
+    };
+    unasking.add(unasked);
+    window.onbeforeunload = unasked;
+  }
+
+  function wrapLeaving() {
+    if (leavingWrapped) return;
+    leavingWrapped = true;
+    const event = BeforeUnloadEvent.prototype;
+    const { preventDefault } = event;
+    const { get, set } = Object.getOwnPropertyDescriptor(event, 'returnValue');
+    event.preventDefault = maskAsNative(function () {
+      if (!control.leaves) preventDefault.call(this);
+    }, 'preventDefault');
+    Object.defineProperty(event, 'returnValue', {
+      get,
+      set(value) {
+        if (!control.leaves) set.call(this, value);
+      },
+    });
+    // Listeners of a window run in the order they were added, so this one goes before the page's handler and wraps
+    // the one it finds then.
+    const handler = window.onbeforeunload;
+    window.onbeforeunload = null;
+    window.addEventListener('beforeunload', wrapHandler);
+    window.onbeforeunload = handler;
   }
 
   wrapDialog('alert');

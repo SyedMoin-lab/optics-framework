@@ -642,6 +642,67 @@ def test_handle_dialogs_lasts_across_navigation_and_time(bridge, chrome):
         bridge.devtools.dismiss_dialog("dialog.html")
 
 
+def _edit_draft(driver: Chrome, draft: str) -> None:
+    driver.press_element("css=#draft")
+    driver.enter_text_using_keyboard(draft)
+
+
+@pytest.mark.parametrize("ask", ["listener", "handler", "frame"])
+def test_a_page_with_unsaved_changes_does_not_hold_the_run(bridge, chrome, ask):
+    driver, _ = chrome("page2.html", trusted_input=True, action_timeout_ms=5000, navigation_timeout_ms=8000)
+
+    def open_draft(draft: str) -> str:
+        url, token = bridge.url("unsaved.html")
+        driver.launch_app(f"{url}&ask={ask}")
+        _edit_draft(driver, draft)
+        return token
+
+    def page_and_saved_draft() -> list[str]:
+        return driver.execute_script("[document.title, localStorage.draft]")
+
+    open_draft("one")
+    driver.press_element("css=#away")
+    assert page_and_saved_draft() == ["Second Page", "one"]
+    open_draft("two")
+    driver.go_back()
+    assert page_and_saved_draft() == ["Second Page", "two"]
+    open_draft("three")
+    driver.launch_app(bridge.url("dialog.html")[0])
+    assert page_and_saved_draft() == ["Dialog Page", "three"]
+    closed = open_draft("four")
+    driver.launch_other_app(bridge.url("page2.html")[0])
+    driver.close_window("Unsaved Draft")
+    left = open_draft("five")
+    driver.press_element("css=#copy")
+    wait_until(lambda: "Draft Copy" in driver.window_titles(), what="the popup")
+    _edit_draft(driver, "copy")
+    driver.close_window()
+    assert page_and_saved_draft() == ["Unsaved Draft", "copy"]
+    driver.terminate()
+    assert (bridge.devtools.target(closed), bridge.devtools.target(left)) == (None, None)
+
+
+def test_the_users_own_tab_asks_before_it_drops_a_draft_until_handle_dialogs(bridge, user_tab):
+    bridge.value(user_tab, f"location.href = 'unsaved.html?t={user_tab}'")
+    wait_until(lambda: bridge.value(user_tab, "document.title") == "Unsaved Draft", what="the user's draft")
+    driver = Chrome({"capabilities": {**CAPS, "tab": "active", "trusted_input": True, "navigation_timeout_ms": 2000}})
+    try:
+        driver.launch_app()
+        _edit_draft(driver, "theirs")
+        elsewhere = f"{bridge.site}/page2.html?t={user_tab}"
+        with bridge.devtools.session(user_tab) as session:
+            bridge.devtools.call("Page.enable", session=session)
+            with pytest.raises(OpticsError, match="navigation_timeout_ms"):
+                driver.launch_app(elsewhere)
+            bridge.devtools.call("Page.handleJavaScriptDialog", {"accept": False}, session)
+        assert bridge.value(user_tab, "document.getElementById('draft').value") == "theirs"
+        driver.handle_dialogs(False)
+        driver.launch_app(elsewhere)
+        assert driver.window_titles() == ["Second Page"]
+    finally:
+        driver.terminate()
+
+
 def test_dialog_outside_an_action_fails_fast(bridge, chrome):
     driver, _ = chrome("dialog.html", action_timeout_ms=10000)
     try:

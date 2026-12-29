@@ -409,7 +409,7 @@ class Chrome(DriverInterface):
         if not tab.lock_id:
             tab.lock_id = self._lock_tab(tab_id)
         self._tabs[tab_id] = tab
-        self._rpc("tabs.own", {"tabId": tab_id, "capture": True, "fresh": fresh})
+        self._rpc("tabs.own", {"tabId": tab_id, "capture": True, "fresh": fresh, "opened": tab.owned})
         for held in self._held.values():
             self._rpc("cdp.hold", {"tabId": tab_id, **held})
         if not owned:

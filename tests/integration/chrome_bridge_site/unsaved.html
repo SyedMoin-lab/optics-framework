@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Unsaved Draft</title></head>
+<body>
+<label>Draft <input id="draft"></label>
+<a id="away" href="page2.html">Away</a>
+<button id="copy" onclick="window.open(location.href)">Copy</button>
+<script>
+if (window.opener) document.title = 'Draft Copy';
+const ask = new URLSearchParams(location.search).get('ask');
+const save = () => localStorage.setItem('draft', top.document.getElementById('draft').value);
+if (ask === 'handler') {
+  window.onbeforeunload = () => { save(); return 'Unsaved changes'; };
+} else if (ask === 'frame') {
+  document.body.append(Object.assign(document.createElement('iframe'), { src: 'unsaved.html?ask=listener' }));
+} else {
+  window.addEventListener('beforeunload', (event) => { save(); event.preventDefault(); event.returnValue = 'Unsaved changes'; });
+}
+</script>
+</body></html>
